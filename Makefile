@@ -9,7 +9,7 @@ SYSTEM  ?= toy-single
 PROFILE ?= net
 NODES   ?= 3
 
-.PHONY: test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results
+.PHONY: test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results bugs bugs-results
 
 ## test: unit, table and model tests with the race detector
 test:
@@ -47,3 +47,11 @@ sim-replay:
 ## m1-results: regenerate results/m1-broken-fakes.md
 m1-results:
 	QUORUM_WRITE_RESULTS=1 QUORUM_COMMIT=$$(git rev-parse --short HEAD) $(GO) test -count=1 -run TestBrokenFakesAreCaught ./internal/check/
+
+## bugs: every planted bug must be caught
+bugs:
+	./scripts/bugs.sh
+
+## bugs-results: regenerate results/raft-planted-bugs.md
+bugs-results:
+	QUORUM_WRITE_RESULTS=1 QUORUM_COMMIT=$$(git rev-parse --short HEAD) $(GO) test -tags quorum_bugs -count=1 -run TestPlantedBugs ./internal/raftsim/

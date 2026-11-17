@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Every planted bug must be caught (TEST_SPEC section 5).
+#
+# WAL-level bugs are caught by the WAL's own tests: with the bug on, those
+# tests must FAIL. Raft-level bugs are caught by the simulator: with the bug
+# on, TestPlantedBugs runs seeds until an invariant fails, and it must PASS.
+set -u
+cd "$(dirname "$0")/.."
+status=0
+
+expect_test_failure() { # bug package test-pattern
+  if QUORUM_BUGS="$1" go test -tags quorum_bugs -count=1 -run "$3" "$2" >/dev/null 2>&1; then
+    echo "$1: NOT caught ($2 $3 still passes)"; status=1
+  else
+    echo "$1: caught ($2 $3 fails with the bug on)"
+  fi
+}
+
+expect_test_failure B15 ./internal/wal/ 'TestBadChecksumInLastRecordIsDropped|TestCorruptionInOlderSegment'
+
+if go test -tags quorum_bugs -count=1 -run TestPlantedBugs -v ./internal/raftsim/ | grep -E 'caught|not caught|^(ok|FAIL|---)'; then :; fi
+go test -tags quorum_bugs -count=1 -run TestPlantedBugs ./internal/raftsim/ >/dev/null 2>&1 || status=1
+
+exit $status
