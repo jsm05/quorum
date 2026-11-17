@@ -10,9 +10,8 @@ import (
 
 // recorder is a test process that logs what happens to it.
 type recorder struct {
-	env  Env
-	log  *[]string
-	boot int
+	env Env
+	log *[]string
 }
 
 func (r *recorder) Start(env Env) {
