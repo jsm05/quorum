@@ -37,7 +37,7 @@ Updated at the end of every build session. The next session starts by reading th
 
 | Box | Evidence |
 |---|---|
-| M1: `make test` with `-race` passes | Whole suite 14 s with `-race` in the chat workspace |
+| M1: `make test` with `-race` passes, CI green | Whole suite 14 s with `-race` in the chat workspace; GitHub Actions green |
 | M1: correct fake 1,000 of 1,000 Ok, 0 Unknown | `TestCorrectFakeAlwaysPasses`: 1,000 Ok, 4,174 unknown-outcome writes among them |
 | M1: 5 broken fakes each flagged within 100 | All flagged on history 1; detection 87 to 100 of 100. `results/m1-broken-fakes.md` |
 | M1: golden histories | 17 cases in `TestGoldenHistories`, all match |
@@ -49,7 +49,7 @@ Updated at the end of every build session. The next session starts by reading th
 | M2: single node passes 200 seeds | 200 of 200 Ok, 60 s runs, `results/m2-toy-stores.md` |
 | M2: at least 200,000 events/s | 6M events/s micro-benchmark, 0.8M to 1.6M events/s in full runs |
 
-**Not yet confirmed:** GitHub Actions on the first push (staticcheck only runs there).
+**CI:** green on Go 1.24 and stable (run 44023536767). The first push failed staticcheck on an unused test field, fixed in `484a136`.
 
 ## Next session: M3 and M4
 
