@@ -479,3 +479,65 @@ func (m *MemSM) Hash() uint64 {
 	}
 	return h.Sum64()
 }
+
+// ---- Snapshots (M6) ----
+
+type snapshotFile struct {
+	Version     int             `json:"version"`
+	Applied     uint64          `json:"applied"`
+	MaxSessions int             `json:"max_sessions"`
+	Items       map[string]Item `json:"items"`
+	Sessions    []snapSession   `json:"sessions"`
+}
+
+type snapSession struct {
+	ID       uint64 `json:"id"`
+	LastSeq  uint64 `json:"last_seq"`
+	LastUsed uint64 `json:"last_used"`
+	Result   Result `json:"result"`
+}
+
+// Snapshot serialises the whole state at the last applied index. The
+// session table is part of it: without it, a retry arriving after a restart
+// from this snapshot would be applied a second time (planted bug B11).
+func (m *MemSM) Snapshot() []byte {
+	f := snapshotFile{Version: 1, Applied: m.applied, MaxSessions: m.maxSessions, Items: m.items}
+	if !bugs.On(bugs.B11) { // B11: leave the sessions out
+		ids := make([]uint64, 0, len(m.sessions))
+		for id := range m.sessions {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			s := m.sessions[id]
+			f.Sessions = append(f.Sessions, snapSession{ID: id, LastSeq: s.lastSeq, LastUsed: s.lastUsed, Result: s.result})
+		}
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		panic(fmt.Sprintf("kv: snapshot: %v", err))
+	}
+	return b
+}
+
+// Restore replaces the whole state with a snapshot.
+func (m *MemSM) Restore(b []byte) error {
+	var f snapshotFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return fmt.Errorf("kv: restore: %w", err)
+	}
+	if f.Version != 1 {
+		return fmt.Errorf("kv: restore: unknown snapshot version %d", f.Version)
+	}
+	m.applied = f.Applied
+	m.maxSessions = f.MaxSessions
+	m.items = f.Items
+	if m.items == nil {
+		m.items = map[string]Item{}
+	}
+	m.sessions = map[uint64]*session{}
+	for _, s := range f.Sessions {
+		m.sessions[s.ID] = &session{lastSeq: s.LastSeq, lastUsed: s.LastUsed, result: s.Result}
+	}
+	return nil
+}

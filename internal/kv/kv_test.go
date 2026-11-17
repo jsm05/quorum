@@ -337,3 +337,27 @@ func TestApplyIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// T6.1: Restore(Snapshot()) gives back the same state, sessions included,
+// and the restored copy keeps deduplicating retries.
+func TestSnapshotRestore(t *testing.T) {
+	m := NewMemSM(10)
+	m.Apply(1, register)
+	m.Apply(2, credit(1, 1, "a", 5))
+	m.Apply(3, put(1, 2, "b", 9))
+	snap := m.Snapshot()
+
+	r := NewMemSM(99)
+	if err := r.Restore(snap); err != nil {
+		t.Fatal(err)
+	}
+	if r.Hash() != m.Hash() || r.Applied() != 3 || r.Sessions() != 1 {
+		t.Fatalf("restored: hash equal %v, applied %d, sessions %d", r.Hash() == m.Hash(), r.Applied(), r.Sessions())
+	}
+	if res := r.Apply(4, put(1, 2, "b", 9)); res.Fresh {
+		t.Fatal("a retry after restore was applied again: sessions were not restored")
+	}
+	if err := r.Restore([]byte("{")); err == nil {
+		t.Fatal("garbage snapshot accepted")
+	}
+}
