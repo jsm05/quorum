@@ -36,14 +36,19 @@ Each chat starts with no memory of the last one. The repo is the handover.
 **Kickoff prompt (copy, change the number):**
 
 ```
-Project: Quorum, build session for milestone M<N>.
+Project: Quorum, build session for milestone(s) M<N> (and M<N+1> if it fits; never more than 2 per session).
 Repo: github.com/jsm05/quorum (clone it). Check my portfolio projects memory for context and commit rules.
 Read DESIGN.md, then the M<N> sections of MILESTONES.md and TEST_SPEC.md, then docs/PROGRESS.md.
 Before writing code: run the baseline (make test) and give me your plan for this session in 10 lines. Wait for my OK.
-Then build M<N> only. Write the tests from TEST_SPEC first. Keep the code readable, I am learning Go from it.
-Done means every "Done when" box for M<N> passes. Show me the command output.
-At the end: update docs/PROGRESS.md, docs/DECISIONS.md and docs/FAILURE_LOG.md, push to main,
-and list the Go concepts I should study from this session with file and line references.
+Then build only the milestone(s) named above. Write the tests from TEST_SPEC first. Keep the code readable, I am learning Go from it.
+Done means every "Done when" box passes. Show me the command output.
+Commits: one per logical step inside a milestone (tests, implementation, docs), never one giant commit.
+Author "Jashan Singh Mehta <71641689+jsm05@users.noreply.github.com>", committed with
+git -c commit.gpgsign=false commit, no Co-Authored-By or Claude-Session lines, real timestamps only.
+Never rewrite or force-push history.
+At the end: update docs/PROGRESS.md, docs/DECISIONS.md and docs/FAILURE_LOG.md, push to main, then STOP.
+Give me a short study list: the "Defend it" questions for the milestone(s) just built, the key Go concepts,
+and which files and lines to read. I come back the next day for the next ones.
 ```
 
 **Environment (checked in the chat workspace on 17 Nov 2026):**
