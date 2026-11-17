@@ -42,4 +42,4 @@ sim-replay:
 
 ## m1-results: regenerate results/m1-broken-fakes.md
 m1-results:
-	QUORUM_WRITE_RESULTS=1 $(GO) test -count=1 -run TestBrokenFakesAreCaught ./internal/check/
+	QUORUM_WRITE_RESULTS=1 QUORUM_COMMIT=$$(git rev-parse --short HEAD) $(GO) test -count=1 -run TestBrokenFakesAreCaught ./internal/check/
