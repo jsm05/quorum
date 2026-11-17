@@ -6,14 +6,14 @@ One DynamoDB partition, built from scratch in Go: Raft replication, an LSM stora
 
 ## Results
 
-Measured on commit `TBD (M14)`. Raw output for every number is in [`results/`](results/). Rows in italics are interim results from earlier milestones, each with its own commit in its results file ([M5](results/m5-kv.md)).
+Measured on commit `TBD (M14)`. Raw output for every number is in [`results/`](results/). Rows in italics are interim results from earlier milestones, each with its own commit in its results file ([M5](results/m5-kv.md), [M6](results/m6-headline.md)). One run fell under the 500-operation validity bar and is counted as invalid.
 
 ### Correctness under faults
 
 | Tier | Runs | Operations checked | Faults injected | Linearizability violations | Inconclusive | Stuck |
 |---|---|---|---|---|---|---|
 | Deterministic simulation, 3 and 5 nodes | TBD (M10) of 10,000 | TBD | TBD | TBD | TBD | TBD |
-| *So far (M5): simulation, in-memory state machine, no snapshots* | *1,000* | *1,708,556* | *29,642* | *0* | *0* | *0* |
+| *So far (M6): simulation, in-memory state machine with snapshots and ReadIndex* | *9,999 valid of 10,000* | *16,523,419* | *313,566* | *0* | *0* | *0* |
 | Real processes, `kill -9`, pauses, partitions | TBD (M12) of 100 | TBD | TBD | TBD | TBD | TBD |
 
 **Would the harness notice a bug?** It catches `TBD (M10)` of 15 planted bugs, including a stale read from a deposed leader, a double-applied retry, a condition checked too early, and the Raft paper's Figure 8 commit bug. Full table: `TBD (M10)`.
