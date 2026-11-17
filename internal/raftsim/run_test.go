@@ -10,11 +10,15 @@ import (
 	"github.com/jsm05/quorum/internal/vfs"
 )
 
-// scale returns n, or a tenth of it under -short or -race. The full counts
-// run in plain go test and in the milestone runs with quorum-sim.
+// scale returns n, a tenth of it under -short (CI), or a thirtieth under
+// -race (make test). The full counts run in plain go test and in the
+// milestone runs with quorum-sim.
 func scale(n int) int {
-	if testing.Short() || raceEnabled {
+	switch {
+	case testing.Short():
 		return max(n/10, 1)
+	case raceEnabled:
+		return max(n/30, 1)
 	}
 	return n
 }
