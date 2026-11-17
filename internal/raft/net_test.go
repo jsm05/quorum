@@ -23,6 +23,14 @@ type testNet struct {
 
 func newNet(t *testing.T, n int, cfgFn func(*Config)) *testNet {
 	t.Helper()
+	return newNetWithLogs(t, n, cfgFn, nil)
+}
+
+// newNetWithLogs builds a cluster where node i starts from the persisted
+// log logs[i] (a list of terms for indexes 1, 2, ...) and the highest term
+// in it.
+func newNetWithLogs(t *testing.T, n int, cfgFn func(*Config), logs map[ID][]uint64) *testNet {
+	t.Helper()
 	tn := &testNet{
 		t: t, nodes: map[ID]*Raft{}, cut: map[[2]ID]bool{},
 		hs: map[ID]HardState{}, logs: map[ID][]Entry{}, applied: map[ID][]Entry{},
@@ -32,10 +40,57 @@ func newNet(t *testing.T, n int, cfgFn func(*Config)) *testNet {
 		tn.ids = append(tn.ids, ID(i))
 	}
 	for _, id := range tn.ids {
-		tn.hs[id] = HardState{Vote: None}
-		tn.nodes[id] = New(tn.config(id), tn.hs[id], nil)
+		hs := HardState{Vote: None}
+		var ents []Entry
+		for i, term := range logs[id] {
+			ents = append(ents, Entry{Index: uint64(i + 1), Term: term, Data: []byte{byte(term), byte(i)}})
+			hs.Term = max(hs.Term, term)
+		}
+		tn.hs[id] = hs
+		tn.logs[id] = ents
+		tn.nodes[id] = New(tn.config(id), hs, slices.Clone(ents))
 	}
 	return tn
+}
+
+// logTerms returns the terms of a node's log, index 1 first.
+func (tn *testNet) logTerms(id ID) []uint64 {
+	var out []uint64
+	for i := uint64(1); ; i++ {
+		e, ok := tn.nodes[id].Entry(i)
+		if !ok {
+			return out
+		}
+		out = append(out, e.Term)
+	}
+}
+
+// campaign ticks one node, without delivering anything, until it starts an
+// election.
+func (tn *testNet) campaign(id ID) {
+	tn.t.Helper()
+	for i := 0; i < 1000; i++ {
+		tn.nodes[id].Tick()
+		if tn.nodes[id].Status().Role != Follower {
+			return
+		}
+	}
+	tn.t.Fatalf("node %d never campaigned", id)
+}
+
+// assertNoConflictingApplies fails if two nodes applied different entries
+// at the same index (INV-5).
+func (tn *testNet) assertNoConflictingApplies() {
+	tn.t.Helper()
+	seen := map[uint64]Entry{}
+	for _, id := range tn.ids {
+		for _, e := range tn.applied[id] {
+			if prev, ok := seen[e.Index]; ok && (prev.Term != e.Term || string(prev.Data) != string(e.Data)) {
+				tn.t.Fatalf("index %d applied as term %d on one node and term %d on node %d", e.Index, prev.Term, e.Term, id)
+			}
+			seen[e.Index] = e
+		}
+	}
 }
 
 func (tn *testNet) config(id ID) Config {
@@ -79,27 +134,32 @@ func (tn *testNet) drain(id ID) []Message {
 	return msgs
 }
 
-// deliver moves messages in rounds until the network is quiet.
-func (tn *testNet) deliver() {
+// round delivers everything the nodes have queued, once. It returns false
+// if nothing was queued.
+func (tn *testNet) round() bool {
 	var msgs []Message
 	for _, id := range tn.ids {
 		msgs = append(msgs, tn.drain(id)...)
 	}
-	for len(msgs) > 0 {
-		tn.rounds++
-		if tn.rounds > 100000 {
-			tn.t.Fatal("network never went quiet")
+	if len(msgs) == 0 {
+		return false
+	}
+	tn.rounds++
+	if tn.rounds > 100000 {
+		tn.t.Fatal("network never went quiet")
+	}
+	for _, m := range msgs {
+		if tn.cut[[2]ID{m.From, m.To}] || tn.nodes[m.To] == nil {
+			continue
 		}
-		for _, m := range msgs {
-			if tn.cut[[2]ID{m.From, m.To}] {
-				continue
-			}
-			tn.nodes[m.To].Step(m)
-		}
-		msgs = nil
-		for _, id := range tn.ids {
-			msgs = append(msgs, tn.drain(id)...)
-		}
+		tn.nodes[m.To].Step(m)
+	}
+	return true
+}
+
+// deliver moves messages in rounds until the network is quiet.
+func (tn *testNet) deliver() {
+	for tn.round() {
 	}
 }
 

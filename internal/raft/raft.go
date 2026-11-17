@@ -14,7 +14,19 @@ type Config struct {
 	HeartbeatTicks int
 	PreVote        bool
 	Rand           *rand.Rand // seeded by the caller
+
+	MaxEntriesPerMsg int // entries per AppendEntries [256]
+	MaxInflight      int // entries sent but not yet acknowledged, per follower [4096]
 }
+
+// progress is the leader's view of one follower (M4).
+type progress struct {
+	match uint64 // highest index known to be on the follower
+	next  uint64 // next index to send
+}
+
+func (r *Raft) resetProgress()    { panic("not implemented: M4") }
+func (r *Raft) maybeCommit() bool { panic("not implemented: M4") }
 
 // ErrNotLeader is returned by Propose on a node that is not the leader.
 var ErrNotLeader = errors.New("raft: not the leader")
@@ -40,6 +52,7 @@ type Raft struct {
 	stabled uint64 // entries up to here are durable on this node
 
 	votes map[ID]bool // pre-vote or vote replies in the current campaign
+	prs   map[ID]*progress
 
 	electionTicks     int
 	heartbeatTicks    int
