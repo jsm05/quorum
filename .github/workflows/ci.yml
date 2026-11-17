@@ -22,6 +22,8 @@ jobs:
         run: make fmt-check
       - name: go vet
         run: go vet ./...
+      - name: lint-core
+        run: go run ./cmd/lint-core
       - name: staticcheck
         if: matrix.go == 'stable'
         run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...

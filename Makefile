@@ -9,7 +9,7 @@ SYSTEM  ?= toy-single
 PROFILE ?= net
 NODES   ?= 3
 
-.PHONY: test test-short vet fmt fmt-check check sim sim-replay m1-results
+.PHONY: test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results
 
 ## test: unit, table and model tests with the race detector
 test:
@@ -29,8 +29,12 @@ fmt-check:
 	@out=$$(gofmt -l $$($(GO) list -f '{{.Dir}}' ./...)); \
 	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
+## lint-core: no goroutines, locks, wall clock or global randomness in core packages
+lint-core:
+	$(GO) run ./cmd/lint-core
+
 ## check: what CI runs (minus staticcheck, which CI installs itself)
-check: fmt-check vet test
+check: fmt-check vet lint-core test
 
 ## sim: run seeded simulations, e.g. make sim SYSTEM=toy-pb PROFILE=mixed SEEDS=1-50
 sim:
