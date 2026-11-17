@@ -22,9 +22,8 @@ func newLog(snapIndex, snapTerm uint64, persisted []Entry) *raftLog {
 	return l
 }
 
-func (l *raftLog) firstIndex() uint64 { return l.offset + 1 }
-func (l *raftLog) lastIndex() uint64  { return l.offset + uint64(len(l.entries)-1) }
-func (l *raftLog) lastTerm() uint64   { return l.entries[len(l.entries)-1].Term }
+func (l *raftLog) lastIndex() uint64 { return l.offset + uint64(len(l.entries)-1) }
+func (l *raftLog) lastTerm() uint64  { return l.entries[len(l.entries)-1].Term }
 
 // term returns the term of the entry at i, or 0 if it is compacted away or
 // beyond the end. The snapshot's own index still has a known term.

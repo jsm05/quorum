@@ -242,7 +242,7 @@ func (c *kvClient) timeout(attempt int) {
 // session: its next seq could otherwise collide with a write that did land.
 func (c *kvClient) giveUp() {
 	if c.state == running {
-		c.run.kv.abandon(c.op, c.world().Now())
+		c.run.kv.abandon(c.op)
 	}
 	c.session, c.seq = 0, 0
 	c.think()
@@ -360,7 +360,6 @@ type kvRecord struct {
 	definite bool
 	call     int // order of the invoke among all invokes and completions
 	ret      int
-	invoked  time.Duration
 }
 
 // kvState holds everything about client operations in one run.
@@ -372,7 +371,6 @@ type kvState struct {
 	clock    int
 
 	registrations, hintsFollowed int
-	abandonedAfterHeal           int
 	unexpected                   []string
 	freshWrites                  map[sq]bool // INV-9
 	result                       check.Result
@@ -394,11 +392,10 @@ func (k *kvState) complete(id check.OpID, out check.Output) {
 	r.out, r.definite, r.ret = out, true, k.clock
 }
 
-func (k *kvState) abandon(id check.OpID, now time.Duration) {
+func (k *kvState) abandon(id check.OpID) {
 	if err := k.rec.Abandon(id); err != nil {
 		panic(err)
 	}
-	_ = now
 }
 
 // startClients creates and starts the configured clients.
