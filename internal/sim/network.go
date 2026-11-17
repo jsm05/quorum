@@ -15,7 +15,10 @@ type LinkFaults struct {
 
 // NetStats counts what happened to messages.
 type NetStats struct {
-	Sent, Dropped, Duplicated, Delivered uint64
+	Sent       uint64 `json:"sent"`
+	Dropped    uint64 `json:"dropped"`
+	Duplicated uint64 `json:"duplicated"`
+	Delivered  uint64 `json:"delivered"`
 }
 
 // Network delivers messages between nodes with delays and faults.
@@ -84,6 +87,9 @@ func (n *Network) SetFaults(f LinkFaults) { n.cur = f }
 
 // Faults returns the current link behaviour.
 func (n *Network) Faults() LinkFaults { return n.cur }
+
+// Base returns the normal link behaviour given to NewNetwork.
+func (n *Network) Base() LinkFaults { return n.base }
 
 // ResetFaults goes back to the normal behaviour given to NewNetwork.
 func (n *Network) ResetFaults() { n.cur = n.base }

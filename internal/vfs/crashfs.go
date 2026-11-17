@@ -247,6 +247,9 @@ func (c *CrashFS) CrashAfter(n int) {
 	c.left = n
 }
 
+// Disarm removes an armed crash point, if any.
+func (c *CrashFS) Disarm() { c.armed = false }
+
 // OnCrash sets a function called when an armed crash point fires. The
 // simulator uses it to kill the node at that moment.
 func (c *CrashFS) OnCrash(f func()) { c.onCrash = f }
