@@ -283,7 +283,7 @@ func (l *loadGen) schedule() {
 	l.run.World.After(d, "propose", 0, 0, func() {
 		if id := l.run.Leader(); id != raft.None {
 			l.next++
-			if l.run.Node(id).Propose([]byte(fmt.Sprintf("cmd-%d", l.next))) == nil {
+			if l.run.Node(id).Propose([]byte(fmt.Sprintf("cmd-%d", l.next)), nil) == nil {
 				l.proposed++
 			}
 		}

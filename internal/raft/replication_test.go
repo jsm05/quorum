@@ -267,7 +267,7 @@ func TestProposeReplicatesAndApplies(t *testing.T) {
 	tn := newNet(t, 3, nil)
 	l := tn.electLeader()
 	for i := 0; i < 20; i++ {
-		if err := tn.nodes[l].Propose([]byte{byte(i)}); err != nil {
+		if _, _, err := tn.nodes[l].Propose([]byte{byte(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -291,7 +291,7 @@ func TestProposeReplicatesAndApplies(t *testing.T) {
 			follower = id
 		}
 	}
-	if err := tn.nodes[follower].Propose([]byte("x")); !errors.Is(err, ErrNotLeader) {
+	if _, _, err := tn.nodes[follower].Propose([]byte("x")); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("follower Propose: %v, want ErrNotLeader", err)
 	}
 }

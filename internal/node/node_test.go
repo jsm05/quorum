@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jsm05/quorum/internal/kv"
 	"github.com/jsm05/quorum/internal/raft"
 	"github.com/jsm05/quorum/internal/vfs"
 	"github.com/jsm05/quorum/internal/wal"
@@ -127,5 +128,36 @@ func TestDiskLatencyHoldsMessages(t *testing.T) {
 	env.timers[len(env.timers)-1]()
 	if len(env.sent) != 1 || env.sent[0].Type != raft.MsgVoteResp || env.sent[0].Reject {
 		t.Fatalf("after PersistDone sent %+v, want one granted vote", env.sent)
+	}
+}
+
+// A proposal on a single-node cluster is applied and its proposer gets the
+// state machine's result.
+func TestProposeReturnsResult(t *testing.T) {
+	fs := vfs.NewCrashFS(rand.New(rand.NewPCG(1, 1)))
+	env := &fakeEnv{fs: fs}
+	n, err := Start(Config{ID: 0, Peers: []raft.ID{0}}, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.runTimers(100)
+	var got []kv.Result
+	done := func(r kv.Result, err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, r)
+	}
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(n.Propose(kv.Encode(kv.Command{Kind: kv.CmdRegister}), done))
+	sess := got[0].Session
+	must(n.Propose(kv.Encode(kv.Command{Kind: kv.CmdUpdate, Session: sess, Seq: 1, Key: "acct",
+		Update: &kv.Update{Add: []kv.AddAction{{Attr: "balance", Delta: 7}}}, ReturnNew: true}), done))
+	if len(got) != 2 || got[1].Status != kv.StatusOK || got[1].Item["balance"].N != 7 {
+		t.Fatalf("results %+v", got)
 	}
 }

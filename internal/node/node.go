@@ -1,12 +1,13 @@
 package node
 
 import (
+	"errors"
 	"fmt"
-	"hash/fnv"
 	"math/rand/v2"
 	"time"
 
 	"github.com/jsm05/quorum/internal/bugs"
+	"github.com/jsm05/quorum/internal/kv"
 	"github.com/jsm05/quorum/internal/raft"
 	"github.com/jsm05/quorum/internal/vfs"
 	"github.com/jsm05/quorum/internal/wal"
@@ -21,10 +22,21 @@ type Env interface {
 	Logf(format string, args ...any)
 }
 
-// Observer is told about every applied entry. The simulator uses it to
-// check that all nodes apply the same command at each index.
+// Observer is told about every applied entry and its result. The simulator
+// uses it to check that all nodes apply the same command at each index, and
+// that no command takes effect twice.
 type Observer interface {
-	Applied(id raft.ID, e raft.Entry)
+	Applied(id raft.ID, e raft.Entry, r kv.Result)
+}
+
+// ErrProposalLost means a different entry was committed at the index a
+// proposal was given (a leader change cut it). The client retries.
+var ErrProposalLost = errors.New("node: proposal lost to a leader change")
+
+// waiter is a client waiting for its proposal to be applied.
+type waiter struct {
+	term uint64
+	done func(kv.Result, error)
 }
 
 // Config sets up a node. Zero values mean the defaults in brackets.
@@ -37,6 +49,7 @@ type Config struct {
 	DiskLatency    time.Duration // [0] time from writing a Ready to learning it is durable
 	Dir            string        // ["raft"]
 	WAL            wal.Options
+	MaxSessions    int // [kv.DefaultMaxSessions]
 }
 
 func (c Config) withDefaults() Config {
@@ -63,10 +76,12 @@ type Node struct {
 	raft *raft.Raft
 	wal  *wal.WAL
 
+	sm      *kv.MemSM
+	waiters map[uint64]waiter // by log index
+
 	persisting bool           // a Ready is written and waiting for PersistDone
 	dead       bool           // a storage error happened; the node does nothing more
 	synced     raft.HardState // last hard state known durable
-	stateHash  uint64         // running hash of applied entries (the M4 "state machine")
 }
 
 // Start opens the WAL, rebuilds Raft from it and starts the tick loop.
@@ -81,11 +96,13 @@ func Start(cfg Config, env Env, obs Observer) (*Node, error) {
 		return nil, fmt.Errorf("node %d: rebuild: %w", cfg.ID, err)
 	}
 	n := &Node{
-		cfg:    cfg,
-		env:    env,
-		obs:    obs,
-		wal:    w,
-		synced: hs,
+		cfg:     cfg,
+		env:     env,
+		obs:     obs,
+		wal:     w,
+		synced:  hs,
+		sm:      kv.NewMemSM(cfg.MaxSessions),
+		waiters: map[uint64]waiter{},
 		raft: raft.New(raft.Config{
 			ID:             cfg.ID,
 			Peers:          cfg.Peers,
@@ -119,13 +136,20 @@ func (n *Node) Receive(m raft.Message) {
 	n.drain()
 }
 
-// Propose asks Raft to append a command. Only the leader accepts.
-func (n *Node) Propose(data []byte) error {
+// Propose asks Raft to append a command. Only the leader accepts. done is
+// called once, when the command is applied (with its result) or when a
+// different entry is applied at its index (with ErrProposalLost). If the
+// node crashes first, done is never called; the client times out.
+func (n *Node) Propose(data []byte, done func(kv.Result, error)) error {
 	if n.dead {
 		return raft.ErrNotLeader
 	}
-	if err := n.raft.Propose(data); err != nil {
+	index, term, err := n.raft.Propose(data)
+	if err != nil {
 		return err
+	}
+	if done != nil {
+		n.waiters[index] = waiter{term: term, done: done}
 	}
 	n.drain()
 	return nil
@@ -193,20 +217,23 @@ func (n *Node) persistDone(rd raft.Ready) {
 	n.raft.Advance(rd)
 }
 
-// apply is the M4 state machine: it only folds each entry into a hash, so
-// two nodes that applied the same entries in the same order have the same
-// hash. The real key-value state machine arrives in M5.
+// apply runs one committed entry through the state machine and answers
+// whoever proposed it here.
 func (n *Node) apply(e raft.Entry) {
-	h := fnv.New64a()
-	var b [8]byte
-	for i := range b {
-		b[i] = byte(n.stateHash >> (8 * i))
+	var r kv.Result
+	if e.Type == raft.EntryNormal {
+		r = n.sm.Apply(e.Index, e.Data)
 	}
-	h.Write(b[:])
-	h.Write(encodeEntry(e))
-	n.stateHash = h.Sum64()
 	if n.obs != nil {
-		n.obs.Applied(n.cfg.ID, e)
+		n.obs.Applied(n.cfg.ID, e, r)
+	}
+	if w, ok := n.waiters[e.Index]; ok {
+		delete(n.waiters, e.Index)
+		if w.term == e.Term {
+			w.done(r, nil)
+		} else {
+			w.done(kv.Result{}, ErrProposalLost)
+		}
 	}
 }
 
@@ -244,8 +271,12 @@ func (n *Node) Entry(i uint64) (raft.Entry, bool) { return n.raft.Entry(i) }
 // SyncedHardState returns the last hard state known to be on disk.
 func (n *Node) SyncedHardState() raft.HardState { return n.synced }
 
-// StateHash returns the hash of everything applied so far.
-func (n *Node) StateHash() uint64 { return n.stateHash }
+// StateHash returns the state machine's hash.
+func (n *Node) StateHash() uint64 { return n.sm.Hash() }
+
+// SM returns the state machine, for local reads. A local read is only
+// linearizable if the caller has made sure of it (ReadIndex, M6).
+func (n *Node) SM() *kv.MemSM { return n.sm }
 
 // Dead reports whether the node stopped after a storage error.
 func (n *Node) Dead() bool { return n.dead }

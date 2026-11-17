@@ -512,14 +512,17 @@ func (r *Raft) maybeCommit() bool {
 	return true
 }
 
-// Propose appends a client command. Only the leader accepts it.
-func (r *Raft) Propose(data []byte) error {
+// Propose appends a client command and returns the index and term it got.
+// Only the leader accepts it. The command is committed if and when an entry
+// with that index and term is applied; if a different entry ends up at that
+// index, the proposal was lost and the client must retry.
+func (r *Raft) Propose(data []byte) (index, term uint64, err error) {
 	if r.role != Leader {
-		return ErrNotLeader
+		return 0, 0, ErrNotLeader
 	}
 	r.appendLocal(Entry{Type: EntryNormal, Data: slices.Clone(data)})
 	r.bcastAppend()
-	return nil
+	return r.log.lastIndex(), r.term, nil
 }
 
 // ---- Replication: follower side ----

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jsm05/quorum/internal/kv"
 	"github.com/jsm05/quorum/internal/node"
 	"github.com/jsm05/quorum/internal/raft"
 )
@@ -264,7 +265,7 @@ func (iv *invariants) checkPersistOrder(id raft.ID, synced raft.HardState, m raf
 
 // Applied is called by every node for every entry it applies (node.Observer).
 // INV-5: no two nodes apply different entries at the same index.
-func (iv *invariants) Applied(id raft.ID, e raft.Entry) {
+func (iv *invariants) Applied(id raft.ID, e raft.Entry, r kv.Result) {
 	if iv.violation != "" {
 		return
 	}
