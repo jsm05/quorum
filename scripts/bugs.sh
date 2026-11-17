@@ -21,7 +21,7 @@ expect_test_failure B15 ./internal/wal/ 'TestBadChecksumInLastRecordIsDropped|Te
 # test must catch it (TEST_SPEC allows "scripted only" for B04).
 expect_test_failure B04 ./internal/raft/ 'TestFigure8'
 
-if go test -tags quorum_bugs -count=1 -run TestPlantedBugs -v ./internal/raftsim/ | grep -E 'caught|not caught|^(ok|FAIL|---)'; then :; fi
-go test -tags quorum_bugs -count=1 -run TestPlantedBugs ./internal/raftsim/ >/dev/null 2>&1 || status=1
+out=$(go test -tags quorum_bugs -count=1 -run TestPlantedBugs -v ./internal/raftsim/ 2>&1) || status=1
+echo "$out" | grep -E 'caught|^(ok|FAIL|---)'
 
 exit $status
