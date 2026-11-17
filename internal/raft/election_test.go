@@ -15,7 +15,7 @@ func voter(term uint64, vote ID, logTerms ...uint64) *Raft {
 		ID: 1, Peers: []ID{1, 2, 3}, ElectionTicks: 10, HeartbeatTicks: 2,
 		PreVote: true, Rand: rand.New(rand.NewPCG(1, 1)),
 	}
-	return New(cfg, HardState{Term: term, Vote: vote}, ents)
+	return New(cfg, HardState{Term: term, Vote: vote}, SnapshotMeta{}, ents)
 }
 
 // response returns the first message in the next Ready, if any.

@@ -110,7 +110,7 @@ func Start(cfg Config, env Env, obs Observer) (*Node, error) {
 			HeartbeatTicks: cfg.HeartbeatTicks,
 			PreVote:        true,
 			Rand:           env.Rand(),
-		}, hs, entries),
+		}, hs, raft.SnapshotMeta{}, entries),
 	}
 	env.Logf("start: term %d vote %d, %d entries, %d torn bytes", hs.Term, hs.Vote, len(entries), rp.TornBytes)
 	env.After(cfg.Tick, n.onTick)

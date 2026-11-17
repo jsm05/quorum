@@ -130,7 +130,7 @@ func leaderOf5(stabled uint64, matches map[ID]uint64) *Raft {
 	for i, term := range []uint64{1, 1, 2, 3, 3} {
 		ents = append(ents, Entry{Index: uint64(i + 1), Term: term})
 	}
-	r := New(cfg, HardState{Term: 3, Vote: 1}, ents)
+	r := New(cfg, HardState{Term: 3, Vote: 1}, SnapshotMeta{}, ents)
 	r.role = Leader
 	r.lead = 1
 	r.resetProgress()

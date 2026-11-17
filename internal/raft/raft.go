@@ -20,6 +20,7 @@ type Config struct {
 
 	MaxEntriesPerMsg int // entries per AppendEntries [256]
 	MaxInflight      int // entries sent but not yet acknowledged, per follower [4096]
+	SnapshotChunk    int // bytes per InstallSnapshot message [64 KiB]
 }
 
 // progress is the leader's view of one follower.
@@ -35,6 +36,8 @@ type progress struct {
 	probeSent  bool   // probe: a message is out, wait for the reply or a heartbeat
 	stallMatch uint64 // replicate: match at the last heartbeat, to spot lost messages
 	sentCommit uint64 // highest commit index this follower has been told it can use
+	snapIndex  uint64 // snapshot: which snapshot is being sent
+	snapOffset uint64 // snapshot: next byte to send
 }
 
 type progressState uint8
@@ -42,6 +45,7 @@ type progressState uint8
 const (
 	probe progressState = iota
 	replicate
+	sendingSnapshot // the entries it needs are compacted: send the snapshot in chunks
 )
 
 // ErrNotLeader is returned by Propose on a node that is not the leader.
@@ -72,6 +76,11 @@ type Raft struct {
 
 	maxEntries  int
 	maxInflight int
+	chunkSize   int
+
+	snap      *Snapshot // latest local snapshot, sent to followers that fell behind it
+	recv      *recvSnap // follower: snapshot chunks received so far
+	toInstall *Snapshot // follower: a complete snapshot for the driver to install
 
 	electionTicks     int
 	heartbeatTicks    int
@@ -83,9 +92,17 @@ type Raft struct {
 	prevHS HardState // last hard state handed out by Ready
 }
 
-// New returns a node restored from its persisted hard state and log. It
-// starts as a follower with no known leader.
-func New(cfg Config, hs HardState, entries []Entry) *Raft {
+// recvSnap is a snapshot being received chunk by chunk.
+type recvSnap struct {
+	meta  SnapshotMeta
+	total uint64
+	data  []byte
+}
+
+// New returns a node restored from its persisted hard state, the snapshot
+// its state machine was restored from (zero if none), and the log entries
+// after that snapshot. It starts as a follower with no known leader.
+func New(cfg Config, hs HardState, snap SnapshotMeta, entries []Entry) *Raft {
 	if cfg.Rand == nil {
 		panic("raft: Config.Rand is required")
 	}
@@ -96,12 +113,16 @@ func New(cfg Config, hs HardState, entries []Entry) *Raft {
 		rng:            cfg.Rand,
 		term:           hs.Term,
 		vote:           hs.Vote,
-		log:            newLog(entries),
+		log:            newLog(snap.Index, snap.Term, entries),
 		electionTicks:  cfg.ElectionTicks,
 		heartbeatTicks: cfg.HeartbeatTicks,
 		lead:           None,
 		maxEntries:     cfg.MaxEntriesPerMsg,
 		maxInflight:    cfg.MaxInflight,
+		chunkSize:      cfg.SnapshotChunk,
+	}
+	if r.chunkSize <= 0 {
+		r.chunkSize = 64 << 10
 	}
 	if r.maxEntries <= 0 {
 		r.maxEntries = 256
@@ -110,7 +131,8 @@ func New(cfg Config, hs HardState, entries []Entry) *Raft {
 		r.maxInflight = 4096
 	}
 	r.stabled = r.log.lastIndex()
-	r.commit = min(hs.Commit, r.stabled)
+	r.commit = max(min(hs.Commit, r.stabled), snap.Index)
+	r.applied = snap.Index // the driver restored the state machine to here
 	r.prevHS = r.hardState()
 	r.becomeFollower(r.term, None)
 	return r
@@ -301,7 +323,7 @@ func (r *Raft) Step(m Message) {
 			// A granted pre-vote carries the term we would run in.
 		default:
 			lead := None
-			if m.Type == MsgApp {
+			if m.Type == MsgApp || m.Type == MsgSnap {
 				lead = m.From
 			}
 			r.becomeFollower(m.Term, lead)
@@ -310,7 +332,7 @@ func (r *Raft) Step(m Message) {
 		// A message from the past. Reply with our term where that helps the
 		// sender catch up (an old leader, or a stale candidate); drop the rest.
 		switch m.Type {
-		case MsgApp:
+		case MsgApp, MsgSnap:
 			r.send(Message{Type: MsgAppResp, To: m.From, Reject: true})
 		case MsgPreVote:
 			r.send(Message{Type: MsgPreVoteResp, To: m.From, Reject: true})
@@ -333,16 +355,24 @@ func (r *Raft) Step(m Message) {
 			r.votes[m.From] = !m.Reject
 			r.tally()
 		}
-	case MsgApp:
+	case MsgApp, MsgSnap:
 		if r.role != Follower {
 			r.becomeFollower(m.Term, m.From) // a leader exists for our term
 		}
 		r.lead = m.From
 		r.electionElapsed = 0
-		r.handleAppend(m)
+		if m.Type == MsgApp {
+			r.handleAppend(m)
+		} else {
+			r.handleSnapshot(m)
+		}
 	case MsgAppResp:
 		if r.role == Leader {
 			r.handleAppendResponse(m)
+		}
+	case MsgSnapResp:
+		if r.role == Leader {
+			r.handleSnapResponse(m)
 		}
 	}
 }
@@ -387,17 +417,25 @@ func (r *Raft) sendAppends(to ID) {
 	case probe:
 		if !pr.probeSent {
 			r.sendAppend(to, pr)
-			pr.probeSent = true
+			if pr.state == probe {
+				pr.probeSent = true
+			}
 		}
 	case replicate:
-		for pr.next <= r.log.lastIndex() && pr.next-pr.match-1 < uint64(r.maxInflight) {
+		for pr.state == replicate && pr.next <= r.log.lastIndex() && pr.next-pr.match-1 < uint64(r.maxInflight) {
 			r.sendAppend(to, pr)
 		}
+	case sendingSnapshot:
+		// Chunks move on replies and heartbeats.
 	}
 }
 
 // sendAppend sends one AppendEntries starting at pr.next.
 func (r *Raft) sendAppend(to ID, pr *progress) {
+	if pr.next <= r.log.offset {
+		r.startSnapshot(to, pr) // what it needs is compacted away
+		return
+	}
 	prev := pr.next - 1
 	hi := min(r.log.lastIndex()+1, pr.next+uint64(r.maxEntries))
 	r.send(Message{
@@ -416,9 +454,120 @@ func (r *Raft) sendAppend(to ID, pr *progress) {
 // known to have, carrying the leader's commit index. It doubles as the
 // heartbeat.
 func (r *Raft) sendCommit(to ID, pr *progress) {
-	r.send(Message{Type: MsgApp, To: to, Index: pr.match, LogTerm: r.log.term(pr.match), Commit: r.commit})
+	anchor := max(pr.match, r.log.offset) // below offset the term is unknown
+	r.send(Message{Type: MsgApp, To: to, Index: anchor, LogTerm: r.log.term(anchor), Commit: r.commit})
 	// The follower can only use the commit index up to the anchor.
-	pr.sentCommit = max(pr.sentCommit, min(r.commit, pr.match))
+	pr.sentCommit = max(pr.sentCommit, min(r.commit, anchor))
+}
+
+// ---- Snapshots: leader side ----
+
+func (r *Raft) startSnapshot(to ID, pr *progress) {
+	if r.snap == nil {
+		panic("raft: log compacted without a snapshot to send")
+	}
+	pr.state = sendingSnapshot
+	pr.snapIndex = r.snap.Meta.Index
+	pr.snapOffset = 0
+	r.sendSnapChunk(to, pr)
+}
+
+// sendSnapChunk sends the chunk at pr.snapOffset. If a newer snapshot was
+// taken meanwhile, the transfer starts over with it.
+func (r *Raft) sendSnapChunk(to ID, pr *progress) {
+	if pr.snapIndex != r.snap.Meta.Index {
+		pr.snapIndex, pr.snapOffset = r.snap.Meta.Index, 0
+	}
+	data := r.snap.Data
+	end := min(pr.snapOffset+uint64(r.chunkSize), uint64(len(data)))
+	r.send(Message{Type: MsgSnap, To: to, Snapshot: &SnapshotChunk{
+		Index: r.snap.Meta.Index, Term: r.snap.Meta.Term,
+		Offset: pr.snapOffset, Total: uint64(len(data)),
+		Data: append([]byte(nil), data[pr.snapOffset:end]...),
+	}})
+}
+
+func (r *Raft) handleSnapResponse(m Message) {
+	pr := r.prs[m.From]
+	if pr == nil {
+		return
+	}
+	if m.Index > 0 && m.Commit >= m.Index {
+		// Installed (or it already had everything up to there).
+		pr.match = max(pr.match, m.Index)
+		pr.next = pr.match + 1
+		pr.state = probe
+		pr.probeSent = false
+		r.maybeCommit()
+		r.sendAppends(m.From)
+		return
+	}
+	if pr.state != sendingSnapshot {
+		return
+	}
+	if m.Index == r.snap.Meta.Index {
+		pr.snapOffset = m.RejectHint // the next byte it wants
+	} else {
+		pr.snapIndex, pr.snapOffset = r.snap.Meta.Index, 0
+	}
+	r.sendSnapChunk(m.From, pr)
+}
+
+// SetSnapshot records the latest local snapshot. The leader sends it to
+// followers whose next entry has been compacted away.
+func (r *Raft) SetSnapshot(s Snapshot) { r.snap = &s }
+
+// Compact drops log entries up to and including index, which must already
+// be applied and covered by a snapshot given to SetSnapshot.
+func (r *Raft) Compact(index uint64) {
+	if index > r.applied {
+		panic(fmt.Sprintf("raft: compacting to %d past applied %d", index, r.applied))
+	}
+	if r.snap == nil || index > r.snap.Meta.Index {
+		panic("raft: compacting past the latest snapshot")
+	}
+	r.log.compact(index)
+}
+
+// ---- Snapshots: follower side ----
+
+// handleSnapshot assembles snapshot chunks from the leader. Out-of-order or
+// duplicate chunks are answered with the offset it actually wants.
+func (r *Raft) handleSnapshot(m Message) {
+	ch := m.Snapshot
+	resp := Message{Type: MsgSnapResp, To: m.From, Index: ch.Index}
+	if ch.Index <= r.commit {
+		resp.Commit = r.commit // already have everything it covers
+		r.send(resp)
+		return
+	}
+	if ch.Offset == 0 {
+		r.recv = &recvSnap{meta: SnapshotMeta{Index: ch.Index, Term: ch.Term}, total: ch.Total}
+	}
+	if r.recv == nil || r.recv.meta.Index != ch.Index || ch.Offset != uint64(len(r.recv.data)) {
+		if r.recv != nil && r.recv.meta.Index == ch.Index {
+			resp.RejectHint = uint64(len(r.recv.data))
+		}
+		resp.Commit = r.commit
+		r.send(resp)
+		return
+	}
+	r.recv.data = append(r.recv.data, ch.Data...)
+	if uint64(len(r.recv.data)) < r.recv.total {
+		resp.RejectHint = uint64(len(r.recv.data))
+		resp.Commit = r.commit
+		r.send(resp)
+		return
+	}
+	// Complete. Everything the snapshot covers is committed, so the log is
+	// replaced; the leader resends whatever comes after.
+	s := Snapshot{Meta: r.recv.meta, Data: r.recv.data}
+	r.recv = nil
+	r.log.reset(s.Meta.Index, s.Meta.Term)
+	r.commit, r.applied, r.stabled = s.Meta.Index, s.Meta.Index, s.Meta.Index
+	r.toInstall = &s
+	resp.Commit = r.commit
+	r.send(resp) // goes out after the driver has saved the snapshot
 }
 
 // heartbeat runs every HeartbeatTicks on the leader.
@@ -436,6 +585,9 @@ func (r *Raft) heartbeat() {
 			}
 			pr.stallMatch = pr.match
 			r.sendCommit(p, pr)
+		} else if pr.state == sendingSnapshot {
+			r.sendSnapChunk(p, pr) // resend, in case the last chunk was lost
+			continue
 		} else {
 			pr.probeSent = false // allow another probe
 		}
@@ -575,7 +727,7 @@ func (r *Raft) appendEntries(ents []Entry) {
 				// B08: overwrite the conflicting entries but keep any tail.
 				for _, ne := range ents[i:] {
 					if ne.Index <= r.log.lastIndex() {
-						r.log.entries[ne.Index] = ne
+						r.log.set(ne)
 					} else {
 						r.log.append(ne)
 					}
@@ -593,14 +745,14 @@ func (r *Raft) appendEntries(ents []Entry) {
 
 // HasReady reports whether Ready would return anything.
 func (r *Raft) HasReady() bool {
-	return len(r.msgs) > 0 || r.hardState() != r.prevHS ||
+	return r.toInstall != nil || len(r.msgs) > 0 || r.hardState() != r.prevHS ||
 		r.log.lastIndex() > r.stabled || min(r.commit, r.stabled) > r.applied
 }
 
 // Ready returns the work to do. The caller must persist HardState and
 // Entries before sending Messages, then call Advance.
 func (r *Raft) Ready() Ready {
-	rd := Ready{Messages: r.msgs}
+	rd := Ready{Messages: r.msgs, Snapshot: r.toInstall}
 	r.msgs = nil
 	if hs := r.hardState(); hs != r.prevHS {
 		rd.HardState = &hs
@@ -614,6 +766,9 @@ func (r *Raft) Ready() Ready {
 func (r *Raft) Advance(rd Ready) {
 	if rd.HardState != nil {
 		r.prevHS = *rd.HardState
+	}
+	if rd.Snapshot != nil && r.toInstall == rd.Snapshot {
+		r.toInstall = nil
 	}
 	// Mark entries durable, but only as far as they still match the log: a
 	// newer leader may have replaced some of them meanwhile.
@@ -646,7 +801,7 @@ func (r *Raft) Status() Status {
 	st := Status{
 		ID: r.id, Role: r.role, Term: r.term, Vote: r.vote, Lead: r.lead,
 		Commit: r.commit, Applied: r.applied, LastIndex: r.log.lastIndex(),
-		LastTerm: r.log.lastTerm(), Stabled: r.stabled,
+		LastTerm: r.log.lastTerm(), Stabled: r.stabled, SnapIndex: r.log.offset,
 	}
 	if r.role == Leader {
 		st.SelfMatch = r.stabled
@@ -656,10 +811,10 @@ func (r *Raft) Status() Status {
 
 // Entry returns the log entry at index i.
 func (r *Raft) Entry(i uint64) (Entry, bool) {
-	if i == 0 || i > r.log.lastIndex() {
+	if i <= r.log.offset || i > r.log.lastIndex() {
 		return Entry{}, false
 	}
-	return r.log.entries[i], true
+	return r.log.entries[i-r.log.offset], true
 }
 
 func (r *Raft) String() string {

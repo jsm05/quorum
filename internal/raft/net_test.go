@@ -17,8 +17,10 @@ type testNet struct {
 	hs      map[ID]HardState
 	logs    map[ID][]Entry
 	applied map[ID][]Entry
+	snaps   map[ID]Snapshot // last snapshot installed on each node
 	cfgFn   func(*Config)
-	rounds  int // delivery rounds run so far
+	drop    func(Message) bool // if set, messages it returns true for are lost
+	rounds  int                // delivery rounds run so far
 }
 
 func newNet(t *testing.T, n int, cfgFn func(*Config)) *testNet {
@@ -33,7 +35,7 @@ func newNetWithLogs(t *testing.T, n int, cfgFn func(*Config), logs map[ID][]uint
 	t.Helper()
 	tn := &testNet{
 		t: t, nodes: map[ID]*Raft{}, cut: map[[2]ID]bool{},
-		hs: map[ID]HardState{}, logs: map[ID][]Entry{}, applied: map[ID][]Entry{},
+		hs: map[ID]HardState{}, logs: map[ID][]Entry{}, applied: map[ID][]Entry{}, snaps: map[ID]Snapshot{},
 		cfgFn: cfgFn,
 	}
 	for i := 1; i <= n; i++ {
@@ -48,7 +50,7 @@ func newNetWithLogs(t *testing.T, n int, cfgFn func(*Config), logs map[ID][]uint
 		}
 		tn.hs[id] = hs
 		tn.logs[id] = ents
-		tn.nodes[id] = New(tn.config(id), hs, slices.Clone(ents))
+		tn.nodes[id] = New(tn.config(id), hs, SnapshotMeta{}, slices.Clone(ents))
 	}
 	return tn
 }
@@ -108,13 +110,18 @@ func (tn *testNet) config(id ID) Config {
 // persist applies a Ready to the fake disk, the way the WAL replay will:
 // an entry at index i replaces index i and everything after it.
 func (tn *testNet) persist(id ID, rd Ready) {
+	if rd.Snapshot != nil {
+		tn.snaps[id] = *rd.Snapshot
+		tn.logs[id] = nil
+	}
 	if rd.HardState != nil {
 		tn.hs[id] = *rd.HardState
 	}
+	base := tn.snaps[id].Meta.Index
 	for _, e := range rd.Entries {
 		log := tn.logs[id]
-		if e.Index <= uint64(len(log)) {
-			log = log[:e.Index-1]
+		if pos := e.Index - base; pos <= uint64(len(log)) {
+			log = log[:pos-1]
 		}
 		tn.logs[id] = append(log, e)
 	}
@@ -149,7 +156,7 @@ func (tn *testNet) round() bool {
 		tn.t.Fatal("network never went quiet")
 	}
 	for _, m := range msgs {
-		if tn.cut[[2]ID{m.From, m.To}] || tn.nodes[m.To] == nil {
+		if tn.cut[[2]ID{m.From, m.To}] || tn.nodes[m.To] == nil || (tn.drop != nil && tn.drop(m)) {
 			continue
 		}
 		tn.nodes[m.To].Step(m)
@@ -192,7 +199,7 @@ func (tn *testNet) heal() { tn.cut = map[[2]ID]bool{} }
 
 // restart rebuilds a node from its persisted state, like a crash.
 func (tn *testNet) restart(id ID) {
-	tn.nodes[id] = New(tn.config(id), tn.hs[id], slices.Clone(tn.logs[id]))
+	tn.nodes[id] = New(tn.config(id), tn.hs[id], tn.snaps[id].Meta, slices.Clone(tn.logs[id]))
 	tn.applied[id] = nil
 }
 

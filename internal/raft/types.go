@@ -42,11 +42,14 @@ const (
 	MsgVoteResp                       //
 	MsgApp                            // AppendEntries, also used as the heartbeat
 	MsgAppResp                        //
+	MsgSnap                           // InstallSnapshot, one chunk
+	MsgSnapResp                       //
 )
 
 var msgNames = map[MsgType]string{
 	MsgPreVote: "PreVote", MsgPreVoteResp: "PreVoteResp", MsgVote: "Vote",
 	MsgVoteResp: "VoteResp", MsgApp: "App", MsgAppResp: "AppResp",
+	MsgSnap: "Snap", MsgSnapResp: "SnapResp",
 }
 
 func (t MsgType) String() string {
@@ -63,6 +66,9 @@ func (t MsgType) String() string {
 //	                    Entries, Commit = leader's commit index
 //	AppResp (success)   Index = last index the follower now matches
 //	AppResp (Reject)    RejectHint, LogTerm = where the follower's log conflicts
+//	Snap                Snapshot = one chunk of the leader's snapshot
+//	SnapResp            Index = snapshot index, RejectHint = next offset wanted,
+//	                    Commit = follower's commit (>= Index once installed)
 type Message struct {
 	Type       MsgType
 	From, To   ID
@@ -73,6 +79,27 @@ type Message struct {
 	Commit     uint64
 	Reject     bool
 	RejectHint uint64
+	Snapshot   *SnapshotChunk
+}
+
+// SnapshotMeta identifies a snapshot: the last log entry it covers.
+type SnapshotMeta struct {
+	Index uint64
+	Term  uint64
+}
+
+// Snapshot is a whole snapshot: metadata plus the state machine's bytes.
+type Snapshot struct {
+	Meta SnapshotMeta
+	Data []byte
+}
+
+// SnapshotChunk is one piece of a snapshot in transit.
+type SnapshotChunk struct {
+	Index, Term uint64
+	Offset      uint64
+	Total       uint64
+	Data        []byte
 }
 
 // Role is what a node currently is.
@@ -92,6 +119,7 @@ func (r Role) String() string {
 // Ready is the work the caller must do after feeding Raft an event. See the
 // package doc for the order.
 type Ready struct {
+	Snapshot         *Snapshot  // follower: install this first (save it, restore the state machine)
 	HardState        *HardState // nil if unchanged since the last Ready
 	Entries          []Entry    // new or replaced log entries to persist
 	Messages         []Message  // send after HardState and Entries are durable
@@ -112,4 +140,5 @@ type Status struct {
 	LastTerm  uint64
 	Stabled   uint64 // highest index known to be durable on this node
 	SelfMatch uint64 // leader only: index this node counts itself as having
+	SnapIndex uint64 // last index covered by the snapshot the log starts after
 }
