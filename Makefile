@@ -1,0 +1,45 @@
+# Quorum build targets. Each target is one plain `go` command, so it also
+# works without make (see README "Setup").
+
+GO ?= go
+
+SEEDS   ?= 1-200
+SEED    ?= 1
+SYSTEM  ?= toy-single
+PROFILE ?= net
+NODES   ?= 3
+
+.PHONY: test test-short vet fmt fmt-check check sim sim-replay m1-results
+
+## test: unit, table and model tests with the race detector
+test:
+	$(GO) test -race -count=1 ./...
+
+## test-short: the per-push subset (a tenth of the counts)
+test-short:
+	$(GO) test -race -count=1 -short ./...
+
+vet:
+	$(GO) vet ./...
+
+fmt:
+	gofmt -w $$($(GO) list -f '{{.Dir}}' ./...)
+
+fmt-check:
+	@out=$$(gofmt -l $$($(GO) list -f '{{.Dir}}' ./...)); \
+	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+## check: what CI runs (minus staticcheck, which CI installs itself)
+check: fmt-check vet test
+
+## sim: run seeded simulations, e.g. make sim SYSTEM=toy-pb PROFILE=mixed SEEDS=1-50
+sim:
+	$(GO) run ./cmd/quorum-sim --system $(SYSTEM) --profile $(PROFILE) --nodes $(NODES) --seeds $(SEEDS)
+
+## sim-replay: replay one seed with a full trace, e.g. make sim-replay SEED=17
+sim-replay:
+	$(GO) run ./cmd/quorum-sim --system $(SYSTEM) --profile $(PROFILE) --nodes $(NODES) --replay $(SEED)
+
+## m1-results: regenerate results/m1-broken-fakes.md
+m1-results:
+	QUORUM_WRITE_RESULTS=1 $(GO) test -count=1 -run TestBrokenFakesAreCaught ./internal/check/

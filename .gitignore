@@ -1,0 +1,14 @@
+# Build and test output
+/out/
+/data/
+*.test
+*.out
+*.prof
+/quorum-sim
+/quorumd
+/quorumctl
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
