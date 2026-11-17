@@ -1,0 +1,223 @@
+package raftsim
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/jsm05/quorum/internal/node"
+	"github.com/jsm05/quorum/internal/raft"
+)
+
+// invariants checks Raft's safety properties (TEST_SPEC section 2) as the
+// run goes. The first violation halts the world.
+type invariants struct {
+	run *Run
+
+	leaderOf    map[uint64]raft.ID  // INV-1: who led each term
+	votedFor    map[voteKey]raft.ID // INV-6: whom each node voted for, per term
+	maxSentTerm []uint64            // INV-6: highest own term each node has put in a message
+	views       []view              // INV-6: last status seen, per incarnation
+
+	canon []raft.Entry // INV-5: the first entry any node applied at each index
+
+	leaderChanges int
+	lastLeadTerm  uint64
+	maxTerm       uint64
+	firstLeader   time.Duration
+	liveAt        time.Duration // when a stable leader was seen after the final heal (-1: not yet)
+
+	violation string
+	stuck     string
+}
+
+type voteKey struct {
+	node raft.ID
+	term uint64
+}
+
+type view struct {
+	n  *node.Node // which incarnation this view belongs to
+	st raft.Status
+}
+
+func newInvariants(r *Run) *invariants {
+	return &invariants{
+		run:         r,
+		leaderOf:    map[uint64]raft.ID{},
+		votedFor:    map[voteKey]raft.ID{},
+		maxSentTerm: make([]uint64, r.Cfg.Servers),
+		views:       make([]view, r.Cfg.Servers),
+		firstLeader: -1,
+		liveAt:      -1,
+	}
+}
+
+func (iv *invariants) fail(msg string) {
+	if iv.violation == "" {
+		iv.violation = fmt.Sprintf("t=%s: %s", iv.run.World.Now(), msg)
+		iv.run.World.Halt()
+	}
+}
+
+// afterEvent runs after every simulator event. It only reads state.
+func (iv *invariants) afterEvent() {
+	if iv.violation != "" {
+		return
+	}
+	r := iv.run
+	for _, id := range r.ids {
+		n := r.Node(id)
+		v := &iv.views[id]
+		if n == nil {
+			v.n = nil
+			continue
+		}
+		st := n.Status()
+		iv.checkMonotonic(id, n, v, st)
+		v.n, v.st = n, st
+		if st.Term > iv.maxTerm {
+			iv.maxTerm = st.Term
+		}
+		if st.Role == raft.Leader {
+			iv.checkLeader(id, st)
+		}
+	}
+	iv.checkLiveness()
+}
+
+// INV-6: within one incarnation, term, commit and applied never go back.
+// Commit and applied are volatile in Raft (paper Figure 2), so after a
+// restart they may start lower; the term may not drop below any term the
+// node already put in a message, because that term was persisted first.
+func (iv *invariants) checkMonotonic(id raft.ID, n *node.Node, v *view, st raft.Status) {
+	if v.n == n {
+		switch {
+		case st.Term < v.st.Term:
+			iv.fail(fmt.Sprintf("INV-6: node %d term went %d -> %d", id, v.st.Term, st.Term))
+		case st.Commit < v.st.Commit:
+			iv.fail(fmt.Sprintf("INV-6: node %d commit went %d -> %d", id, v.st.Commit, st.Commit))
+		case st.Applied < v.st.Applied:
+			iv.fail(fmt.Sprintf("INV-6: node %d applied went %d -> %d", id, v.st.Applied, st.Applied))
+		}
+		return
+	}
+	if st.Term < iv.maxSentTerm[id] {
+		iv.fail(fmt.Sprintf("INV-6: node %d restarted at term %d after sending messages in term %d", id, st.Term, iv.maxSentTerm[id]))
+	}
+}
+
+// INV-1: at most one leader per term.
+func (iv *invariants) checkLeader(id raft.ID, st raft.Status) {
+	if other, ok := iv.leaderOf[st.Term]; ok && other != id {
+		iv.fail(fmt.Sprintf("INV-1: nodes %d and %d both led term %d", other, id, st.Term))
+		return
+	}
+	iv.leaderOf[st.Term] = id
+	if st.Term > iv.lastLeadTerm {
+		iv.lastLeadTerm = st.Term
+		iv.leaderChanges++
+	}
+	if iv.firstLeader < 0 {
+		iv.firstLeader = iv.run.World.Now()
+	}
+	// INV-8: a leader never counts itself for more than it has made durable.
+	if st.SelfMatch > st.Stabled {
+		iv.fail(fmt.Sprintf("INV-8: leader %d counts itself up to %d but only %d is durable", id, st.SelfMatch, st.Stabled))
+	}
+}
+
+// onSend sees every message a node sends.
+func (iv *invariants) onSend(p *proc, m raft.Message) {
+	if iv.violation != "" {
+		return
+	}
+	id := p.id
+	// Pre-vote messages carry a future term, not the sender's own.
+	if m.Type != raft.MsgPreVote && m.Type != raft.MsgPreVoteResp && m.Term > iv.maxSentTerm[id] {
+		iv.maxSentTerm[id] = m.Term
+	}
+	// INV-6: one vote per node per term.
+	if m.Type == raft.MsgVoteResp && !m.Reject {
+		k := voteKey{id, m.Term}
+		if prev, ok := iv.votedFor[k]; ok && prev != m.To {
+			iv.fail(fmt.Sprintf("INV-6: node %d voted for both %d and %d in term %d", id, prev, m.To, m.Term))
+			return
+		}
+		iv.votedFor[k] = m.To
+	}
+	if iv.run.Cfg.CheckPersistOrder && p.n != nil {
+		iv.checkPersistOrder(id, p.n.SyncedHardState(), m)
+	}
+}
+
+// T3.14: nothing is sent that depends on state not yet durable.
+func (iv *invariants) checkPersistOrder(id raft.ID, synced raft.HardState, m raft.Message) {
+	if m.Type == raft.MsgPreVote || m.Type == raft.MsgPreVoteResp {
+		return
+	}
+	if m.Term > synced.Term {
+		iv.fail(fmt.Sprintf("T3.14: node %d sent %v in term %d with only term %d durable", id, m.Type, m.Term, synced.Term))
+		return
+	}
+	if m.Type == raft.MsgVoteResp && !m.Reject && (synced.Term != m.Term || synced.Vote != m.To) {
+		iv.fail(fmt.Sprintf("T3.14: node %d sent a vote for %d in term %d before persisting it (durable: %+v)", id, m.To, m.Term, synced))
+	}
+}
+
+// Applied is called by every node for every entry it applies (node.Observer).
+// INV-5: no two nodes apply different entries at the same index.
+func (iv *invariants) Applied(id raft.ID, e raft.Entry) {
+	if iv.violation != "" {
+		return
+	}
+	i := int(e.Index)
+	switch {
+	case i <= len(iv.canon):
+		c := iv.canon[i-1]
+		if c.Term != e.Term || string(c.Data) != string(e.Data) {
+			iv.fail(fmt.Sprintf("INV-5: node %d applied term %d %q at index %d, another node applied term %d %q",
+				id, e.Term, e.Data, i, c.Term, c.Data))
+		}
+	case i == len(iv.canon)+1:
+		iv.canon = append(iv.canon, e)
+	default:
+		iv.fail(fmt.Sprintf("INV-5: node %d applied index %d before anyone applied %d", id, i, len(iv.canon)+1))
+	}
+}
+
+// checkLiveness looks for a stable leader after the final heal: one leader,
+// and every running node on its term, following it.
+func (iv *invariants) checkLiveness() {
+	r := iv.run
+	now := r.World.Now()
+	if iv.liveAt >= 0 || now < r.Cfg.FaultTime {
+		return
+	}
+	lead := r.Leader()
+	if lead == raft.None {
+		return
+	}
+	term := r.Node(lead).Status().Term
+	for _, id := range r.ids {
+		n := r.Node(id)
+		if n == nil {
+			return
+		}
+		if st := n.Status(); st.Term != term || st.Lead != lead {
+			return
+		}
+	}
+	iv.liveAt = now
+}
+
+// finish runs the end-of-run checks.
+func (iv *invariants) finish(r *Run, end time.Duration) {
+	_ = end
+	if iv.violation != "" {
+		return
+	}
+	deadline := r.Cfg.FaultTime + r.Cfg.LeaderWithin
+	if iv.liveAt < 0 || iv.liveAt > deadline {
+		iv.stuck = fmt.Sprintf("no stable leader within %s of the final heal", r.Cfg.LeaderWithin)
+	}
+}

@@ -52,9 +52,15 @@ var (
 	allFaults       = []Fault{FCrashPoint, FTornCrash, FCrashNow, FPartition, FIsolateLeader, FOneWay, FBridge, FDrop, FDelay, FDup, FPause, FClockDrift}
 )
 
-// Profiles available in M2. election, snapshot-heavy and headline arrive
-// with the milestones that need them.
+// Profiles available so far. snapshot-heavy and headline arrive with the
+// milestones that need them.
 var Profiles = map[string]Profile{
+	"election": {
+		Name:    "election",
+		Weights: weights(append(append(slices.Clone(crashFaults), partitionFaults...), FPause, FClockDrift)...),
+		MinGap:  time.Second, MaxGap: 3 * time.Second,
+		MinLen: time.Second, MaxLen: 5 * time.Second,
+	},
 	"none": {Name: "none"},
 	"net": {
 		Name:    "net",

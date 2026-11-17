@@ -3,6 +3,7 @@
 //
 //	quorum-sim --system toy-pb --profile mixed --seeds 1-200
 //	quorum-sim --system toy-pb --profile mixed --replay 17
+//	quorum-sim --system raft --profile election --nodes 5 --seeds 1-1000
 //
 // Each run is a pure function of its seed: --replay gives the identical run,
 // with a full event trace and, if the run failed, an HTML visualisation of
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jsm05/quorum/internal/check"
+	"github.com/jsm05/quorum/internal/raftsim"
 	"github.com/jsm05/quorum/internal/sim"
 	"github.com/jsm05/quorum/internal/sim/toy"
 )
@@ -44,6 +46,7 @@ type options struct {
 	faultTime, quiesce time.Duration
 	out, trace, outDir string
 	appendOut          bool
+	propose            time.Duration
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
@@ -64,42 +67,93 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&o.appendOut, "append", false, "append to --out instead of replacing it")
 	fs.StringVar(&o.trace, "trace", "", "trace file for --replay (default out/trace-<system>-<seed>.txt)")
 	fs.StringVar(&o.outDir, "artifacts", "out", "directory for traces and violation pages")
+	fs.DurationVar(&o.propose, "propose-every", 0, "raft only: propose a command to the leader at random intervals up to this long (0 = no load)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	newProc, ok := toy.Systems[o.system]
-	if !ok {
-		return fmt.Errorf("unknown system %q (have %s)", o.system, strings.Join(systemNames(), ", "))
-	}
 	profile, ok := sim.Profiles[o.profile]
 	if !ok {
 		return fmt.Errorf("unknown profile %q (have %s)", o.profile, strings.Join(sim.ProfileNames(), ", "))
 	}
-	if o.system == "toy-single" {
-		o.nodes = 1
+	exec, err := newRunner(o, profile)
+	if err != nil {
+		return err
 	}
-
-	base := sim.DefaultConfig()
-	base.Servers = o.nodes
-	base.Clients = o.clients
-	base.Keys = o.keys
-	base.Profile = profile
-	base.FaultTime = o.faultTime
-	base.QuiesceTime = o.quiesce
-	base.NewProcess = newProc
-
 	if o.replay != 0 {
-		return replay(o, base, stdout)
+		return replay(o, exec, stdout)
 	}
 	first, last, err := seedRange(o)
 	if err != nil {
 		return err
 	}
-	return runRange(o, base, first, last, stdout, stderr)
+	return runRange(o, exec, first, last, stdout, stderr)
 }
 
-func runRange(o options, base sim.Config, first, last uint64, stdout, stderr io.Writer) error {
+// outcome is what the CLI needs from one run, whatever the system.
+type outcome struct {
+	line      any // written as one JSON line
+	verdict   check.Verdict
+	violation string
+	healed    bool
+	ops       int
+	definite  int
+	unknown   int
+	events    uint64
+	hash      string
+	faults    map[string]int
+	visualize func(path string) error // nil if the system has no history to draw
+}
+
+type runner func(seed uint64, trace io.Writer) outcome
+
+func newRunner(o options, profile sim.Profile) (runner, error) {
+	if o.system == "raft" {
+		return func(seed uint64, trace io.Writer) outcome {
+			cfg := raftsim.DefaultConfig()
+			cfg.Seed = seed
+			cfg.Servers = o.nodes
+			cfg.Profile = profile
+			cfg.FaultTime = o.faultTime
+			cfg.QuiesceTime = o.quiesce
+			cfg.ProposeEvery = o.propose
+			cfg.Trace = trace
+			r := raftsim.Execute(cfg)
+			return outcome{
+				line: r, verdict: r.Verdict, violation: r.Violation, healed: r.Healed,
+				ops: r.Committed, definite: r.Committed, events: r.Events, hash: r.TraceHash, faults: r.Faults,
+			}
+		}, nil
+	}
+	newProc, ok := toy.Systems[o.system]
+	if !ok {
+		return nil, fmt.Errorf("unknown system %q (have %s)", o.system, strings.Join(systemNames(), ", "))
+	}
+	nodes := o.nodes
+	if o.system == "toy-single" {
+		nodes = 1
+	}
+	return func(seed uint64, trace io.Writer) outcome {
+		cfg := sim.DefaultConfig()
+		cfg.Seed = seed
+		cfg.Servers = nodes
+		cfg.Clients = o.clients
+		cfg.Keys = o.keys
+		cfg.Profile = profile
+		cfg.FaultTime = o.faultTime
+		cfg.QuiesceTime = o.quiesce
+		cfg.NewProcess = newProc
+		cfg.Trace = trace
+		r := sim.Run(cfg)
+		r.System = o.system
+		return outcome{
+			line: r, verdict: r.Verdict, healed: r.Healed, ops: r.OpsTotal, definite: r.Definite,
+			unknown: r.Unknown, events: r.Events, hash: r.TraceHash, faults: r.Faults, visualize: r.Visualize,
+		}
+	}, nil
+}
+
+func runRange(o options, exec runner, first, last uint64, stdout, stderr io.Writer) error {
 	var jsonOut io.Writer = io.Discard
 	if o.out != "" {
 		flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
@@ -119,21 +173,21 @@ func runRange(o options, base sim.Config, first, last uint64, stdout, stderr io.
 	s.faults = map[string]int{}
 	start := time.Now()
 	for seed := first; seed <= last; seed++ {
-		cfg := base
-		cfg.Seed = seed
-		r := sim.Run(cfg)
-		r.System = o.system
-		if err := enc.Encode(r); err != nil {
+		r := exec(seed, nil)
+		if err := enc.Encode(r.line); err != nil {
 			return err
 		}
 		s.add(r)
-		if r.Verdict != check.Ok {
-			path := filepath.Join(o.outDir, fmt.Sprintf("violation-%s-%d.html", o.system, seed))
-			if err := writeViolation(r, path); err != nil {
-				return err
+		if r.verdict != check.Ok {
+			page := ""
+			if r.visualize != nil {
+				page = filepath.Join(o.outDir, fmt.Sprintf("violation-%s-%d.html", o.system, seed))
+				if err := writeViolation(r.visualize, page); err != nil {
+					return err
+				}
 			}
-			fmt.Fprintf(stderr, "seed %d: %s  (replay: quorum-sim --system %s --profile %s --nodes %d --replay %d; page: %s)\n",
-				seed, r.Verdict, o.system, o.profile, o.nodes, seed, path)
+			fmt.Fprintf(stderr, "seed %d: %s %s (replay: quorum-sim --system %s --profile %s --nodes %d --replay %d) %s\n",
+				seed, r.verdict, r.violation, o.system, o.profile, o.nodes, seed, page)
 		}
 	}
 	s.print(stdout, o, time.Since(start))
@@ -143,7 +197,7 @@ func runRange(o options, base sim.Config, first, last uint64, stdout, stderr io.
 	return nil
 }
 
-func replay(o options, cfg sim.Config, stdout io.Writer) error {
+func replay(o options, exec runner, stdout io.Writer) error {
 	path := o.trace
 	if path == "" {
 		path = filepath.Join(o.outDir, fmt.Sprintf("trace-%s-%d.txt", o.system, o.replay))
@@ -157,15 +211,15 @@ func replay(o options, cfg sim.Config, stdout io.Writer) error {
 	}
 	defer f.Close()
 
-	cfg.Seed = o.replay
-	cfg.Trace = f
-	r := sim.Run(cfg)
-	r.System = o.system
+	r := exec(o.replay, f)
 	fmt.Fprintf(stdout, "seed %d: %s  hash %s  ops %d (%d unknown)  events %d  trace %s\n",
-		r.Seed, r.Verdict, r.TraceHash, r.OpsTotal, r.Unknown, r.Events, path)
-	if r.Verdict != check.Ok {
+		o.replay, r.verdict, r.hash, r.ops, r.unknown, r.events, path)
+	if r.violation != "" {
+		fmt.Fprintf(stdout, "violation: %s\n", r.violation)
+	}
+	if r.verdict != check.Ok && r.visualize != nil {
 		page := filepath.Join(o.outDir, fmt.Sprintf("violation-%s-%d.html", o.system, o.replay))
-		if err := writeViolation(r, page); err != nil {
+		if err := writeViolation(r.visualize, page); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "visualisation: %s\n", page)
@@ -173,11 +227,11 @@ func replay(o options, cfg sim.Config, stdout io.Writer) error {
 	return nil
 }
 
-func writeViolation(r sim.Result, path string) error {
+func writeViolation(visualize func(string) error, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return r.Visualize(path)
+	return visualize(path)
 }
 
 func seedRange(o options) (uint64, uint64, error) {
@@ -201,7 +255,7 @@ func seedRange(o options) (uint64, uint64, error) {
 }
 
 func systemNames() []string {
-	names := make([]string, 0, len(toy.Systems))
+	names := []string{"raft"}
 	for n := range toy.Systems {
 		names = append(names, n)
 	}
@@ -211,41 +265,47 @@ func systemNames() []string {
 
 // summary adds up a range of runs for the table printed at the end.
 type summary struct {
-	runs, ok, illegal, unknown, unhealed int
-	ops, definite, undecided             int
-	events                               uint64
-	faults                               map[string]int
+	runs, ok, illegal, unknown, stuck, unhealed int
+	ops, definite, undecided                    int
+	events                                      uint64
+	faults                                      map[string]int
 }
 
-func (s *summary) add(r sim.Result) {
+func (s *summary) add(r outcome) {
 	s.runs++
-	switch r.Verdict {
+	switch r.verdict {
 	case check.Ok:
 		s.ok++
 	case check.Illegal:
 		s.illegal++
+	case raftsim.Stuck:
+		s.stuck++
 	default:
 		s.unknown++
 	}
-	if !r.Healed {
+	if !r.healed {
 		s.unhealed++
 	}
-	s.ops += r.OpsTotal
-	s.definite += r.Definite
-	s.undecided += r.Unknown
-	s.events += r.Events
-	for f, n := range r.Faults {
+	s.ops += r.ops
+	s.definite += r.definite
+	s.undecided += r.unknown
+	s.events += r.events
+	for f, n := range r.faults {
 		s.faults[f] += n
 	}
 }
 
-func (s *summary) bad() bool { return s.illegal > 0 || s.unknown > 0 || s.unhealed > 0 }
+func (s *summary) bad() bool { return s.illegal > 0 || s.unknown > 0 || s.stuck > 0 || s.unhealed > 0 }
 
 func (s *summary) print(w io.Writer, o options, wall time.Duration) {
 	fmt.Fprintf(w, "system %s, profile %s, %d nodes, %d runs in %s (%.0f events/s)\n",
 		o.system, o.profile, o.nodes, s.runs, wall.Round(time.Millisecond), float64(s.events)/wall.Seconds())
-	fmt.Fprintf(w, "verdicts: Ok %d, Illegal %d, Unknown %d; not healed at end: %d\n", s.ok, s.illegal, s.unknown, s.unhealed)
-	fmt.Fprintf(w, "operations: %d checked (%d definite, %d unknown outcome)\n", s.ops, s.definite, s.undecided)
+	fmt.Fprintf(w, "verdicts: Ok %d, Illegal %d, Unknown %d, Stuck %d; not healed at end: %d\n", s.ok, s.illegal, s.unknown, s.stuck, s.unhealed)
+	if o.system == "raft" {
+		fmt.Fprintf(w, "entries committed: %d\n", s.ops)
+	} else {
+		fmt.Fprintf(w, "operations: %d checked (%d definite, %d unknown outcome)\n", s.ops, s.definite, s.undecided)
+	}
 	keys := make([]string, 0, len(s.faults))
 	for f := range s.faults {
 		keys = append(keys, f)

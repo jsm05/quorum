@@ -43,6 +43,8 @@ type World struct {
 	events uint64 // events run so far
 	hash   uint64 // running FNV-1a hash of every event run
 	trace  io.Writer
+	after  func() // called after every event (invariant checks)
+	halted bool
 }
 
 // event is one thing scheduled to happen. kind, a and b describe it for the
@@ -97,16 +99,31 @@ func (w *World) Step() bool {
 	w.events++
 	w.mix(ev)
 	ev.fn()
+	if w.after != nil {
+		w.after()
+	}
 	return true
 }
+
+// SetAfterEvent sets a function to call after every event. Invariant checks
+// hook in here. It must not schedule events or draw random numbers, or the
+// run would change just because it is being checked.
+func (w *World) SetAfterEvent(fn func()) { w.after = fn }
+
+// Halt makes RunUntil stop after the current event. The harness calls it
+// once an invariant fails, since nothing after that point matters.
+func (w *World) Halt() { w.halted = true }
+
+// Halted reports whether Halt was called.
+func (w *World) Halted() bool { return w.halted }
 
 // RunUntil runs every event up to and including time t, then sets the clock
 // to t.
 func (w *World) RunUntil(t time.Duration) {
-	for len(w.queue) > 0 && w.queue[0].at <= t {
+	for len(w.queue) > 0 && w.queue[0].at <= t && !w.halted {
 		w.Step()
 	}
-	if t > w.now {
+	if t > w.now && !w.halted {
 		w.now = t
 	}
 }
