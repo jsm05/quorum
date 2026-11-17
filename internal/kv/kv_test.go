@@ -23,9 +23,11 @@ func not(c Cond) Cond     { return Cond{Op: CondNot, Args: []Cond{c}} }
 // makes a comparison false (as in DynamoDB), and NOT turns that into true.
 func TestEval(t *testing.T) {
 	acct := Item{"balance": N(100), "owner": S("ana"), "frozen": Bool(false), "tier": S("gold")}
+	// 30 NOTs around exists(balance): 31 levels deep, just under the limit
+	// of 32, and true (an even number of NOTs).
 	deep := Cond{Op: CondExists, Attr: "balance"}
-	for i := 0; i < MaxCondDepth; i++ {
-		deep = not(not(deep))
+	for i := 0; i < MaxCondDepth-2; i++ {
+		deep = not(deep)
 	}
 
 	tests := []struct {
@@ -97,9 +99,9 @@ func TestEval(t *testing.T) {
 		{"de morgan 2", and(not(exists("nope")), not(notExists("balance"))), acct, true, true, false},
 		{"debit guard passes", and(exists("balance"), cmp("balance", CmpGe, N(100))), acct, true, true, false},
 		{"debit guard fails", and(exists("balance"), cmp("balance", CmpGe, N(101))), acct, true, false, false},
-		{"depth at the limit", deep, acct, true, true, false},
+		{"deep but under the limit", deep, acct, true, true, false},
 		// invalid trees
-		{"too deep", not(not(deep)), acct, true, false, true},
+		{"over the depth limit", not(not(deep)), acct, true, false, true},
 		{"unknown op", Cond{Op: "xor"}, acct, true, false, true},
 		{"cmp without value", Cond{Op: CondCmp, Attr: "balance", Cmp: CmpEq}, acct, true, false, true},
 		{"cmp without attr", cmp("", CmpEq, N(1)), acct, true, false, true},
