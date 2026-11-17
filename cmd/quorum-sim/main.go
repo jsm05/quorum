@@ -4,6 +4,7 @@
 //	quorum-sim --system toy-pb --profile mixed --seeds 1-200
 //	quorum-sim --system toy-pb --profile mixed --replay 17
 //	quorum-sim --system raft --profile election --nodes 5 --seeds 1-1000
+//	quorum-sim --system raft-kv --profile mixed --nodes 3 --seeds 1-1000
 //
 // Each run is a pure function of its seed: --replay gives the identical run,
 // with a full event trace and, if the run failed, an HTML visualisation of
@@ -108,9 +109,14 @@ type outcome struct {
 type runner func(seed uint64, trace io.Writer) outcome
 
 func newRunner(o options, profile sim.Profile) (runner, error) {
-	if o.system == "raft" {
+	if o.system == "raft" || o.system == "raft-kv" {
 		return func(seed uint64, trace io.Writer) outcome {
 			cfg := raftsim.DefaultConfig()
+			if o.system == "raft-kv" {
+				cfg = raftsim.KVConfig()
+				cfg.Clients = o.clients
+				cfg.Keys = o.keys
+			}
 			cfg.Seed = seed
 			cfg.Servers = o.nodes
 			cfg.Profile = profile
@@ -119,10 +125,18 @@ func newRunner(o options, profile sim.Profile) (runner, error) {
 			cfg.ProposeEvery = o.propose
 			cfg.Trace = trace
 			r := raftsim.Execute(cfg)
-			return outcome{
+			r.System = o.system
+			out := outcome{
 				line: r, verdict: r.Verdict, violation: r.Violation, healed: r.Healed,
 				ops: r.Committed, definite: r.Committed, events: r.Events, hash: r.TraceHash, faults: r.Faults,
 			}
+			if o.system == "raft-kv" {
+				out.ops, out.definite, out.unknown = r.OpsTotal, r.Definite, r.Unknown
+				if r.History() != nil {
+					out.visualize = r.Visualize
+				}
+			}
+			return out
 		}, nil
 	}
 	newProc, ok := toy.Systems[o.system]
@@ -255,7 +269,7 @@ func seedRange(o options) (uint64, uint64, error) {
 }
 
 func systemNames() []string {
-	names := []string{"raft"}
+	names := []string{"raft", "raft-kv"}
 	for n := range toy.Systems {
 		names = append(names, n)
 	}

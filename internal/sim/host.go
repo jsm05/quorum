@@ -51,6 +51,10 @@ type Host struct {
 	nodes      []*slot
 	clients    []*Client
 	newProcess func(id NodeID) Process
+
+	// OnClientMessage, if set, receives every message addressed to a client
+	// id, for harnesses that bring their own clients.
+	OnClientMessage func(to NodeID, payload any)
 }
 
 // slot is one server: its current process, its disk and its fault state.
@@ -205,6 +209,10 @@ func (h *Host) onNode(s *slot, gen int, fn func()) {
 // deliver is called by the network for every message that arrives.
 func (h *Host) deliver(from, to NodeID, payload any) {
 	if to >= ClientBase {
+		if h.OnClientMessage != nil {
+			h.OnClientMessage(to, payload)
+			return
+		}
 		if i := int(to - ClientBase); i < len(h.clients) {
 			h.clients[i].receive(from, payload)
 		}

@@ -37,6 +37,10 @@ type Network struct {
 	blocked [][]bool // blocked[from][to], servers only
 	deliver func(from, to NodeID, payload any)
 	stats   NetStats
+
+	// Filter, if set, sees every message at send time and drops it by
+	// returning false. Scripted tests use it to lose one specific reply.
+	Filter func(from, to NodeID, payload any) bool
 }
 
 // NewNetwork returns a network with servers 0..servers-1 and the given
@@ -60,6 +64,10 @@ func NewNetwork(w *World, servers int, base LinkFaults, deliver func(from, to No
 // Send puts a message on the network.
 func (n *Network) Send(from, to NodeID, payload any) {
 	n.stats.Sent++
+	if n.Filter != nil && !n.Filter(from, to, payload) {
+		n.stats.Dropped++
+		return
+	}
 	if n.Blocked(from, to) || n.rng.chance(n.cur.Drop) {
 		n.stats.Dropped++
 		return

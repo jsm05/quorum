@@ -25,6 +25,9 @@ var plantedBugs = []struct {
 	// then reported, not failed.
 	scripted string
 }{
+	{bugs.B01, "leader answers reads without confirming it still leads", kvRun, 2000, ""},
+	{bugs.B02, "followers answer reads", kvRun, 2000, ""},
+	{bugs.B03, "leader acknowledges a write before it commits", kvRun, 2000, ""},
 	{bugs.B04, "leader commits an earlier-term entry by counting replicas", mixedLoad, 3000, "raft.TestFigure8"},
 	{bugs.B05, "vote sent before it is persisted", func(seed uint64) Config {
 		return electionConfig(seed, 3+2*int(seed%2))
@@ -32,6 +35,16 @@ var plantedBugs = []struct {
 	{bugs.B06, "follower acknowledges entries before persisting them", mixedLoad, 3000, ""},
 	{bugs.B07, "vote granted without the log up-to-date check", mixedLoad, 3000, ""},
 	{bugs.B08, "conflicting log suffix not truncated", mixedLoad, 3000, ""},
+	{bugs.B09, "session deduplication disabled", kvRun, 2000, ""},
+	{bugs.B10, "condition evaluated on the leader at propose time", kvRun, 2000, ""},
+}
+
+// kvRun is the M5 run: profile mixed, 8 clients, alternating 3 and 5 nodes.
+func kvRun(seed uint64) Config {
+	cfg := KVConfig()
+	cfg.Seed = seed
+	cfg.Servers = 3 + 2*int(seed%2)
+	return cfg
 }
 
 // mixedLoad alternates crash-heavy and partition-heavy runs with load.
@@ -51,8 +64,12 @@ func mixedLoad(seed uint64) Config {
 // With QUORUM_WRITE_RESULTS=1 it writes results/raft-planted-bugs.md.
 func TestPlantedBugs(t *testing.T) {
 	defer bugs.Set()
+	only := os.Getenv("QUORUM_ONLY") // e.g. QUORUM_ONLY=B09 to run one bug
 	var rows []string
 	for _, pb := range plantedBugs {
+		if only != "" && !strings.Contains(only, string(pb.id)) {
+			continue
+		}
 		bugs.Set(pb.id)
 		caughtAt, how := 0, ""
 		for seed := uint64(1); seed <= uint64(pb.budget); seed++ {

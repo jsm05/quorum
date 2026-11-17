@@ -41,6 +41,16 @@ type Config struct {
 	// runs, so they are caught by the black-box invariants instead.
 	CheckPersistOrder bool
 
+	// Clients, if above zero, run key-value clients (M5) whose history is
+	// checked for linearizability with Porcupine and the log witness.
+	Clients      int
+	Keys         int
+	Client       ClientConfig
+	CheckTimeout time.Duration
+	// ClientScript, if set, gives each client a fixed list of operations
+	// instead of the random workload (scripted tests).
+	ClientScript [][]check.Input
+
 	// LeaderWithin is the liveness deadline after the final heal.
 	LeaderWithin time.Duration
 	// ConvergeWithin is the convergence deadline after the final heal (M4).
@@ -63,7 +73,18 @@ func DefaultConfig() Config {
 		Net:            sim.LinkFaults{MinDelay: time.Millisecond, MaxDelay: 10 * time.Millisecond},
 		LeaderWithin:   5 * time.Second,
 		ConvergeWithin: 15 * time.Second,
+		Keys:           5,
+		Client:         DefaultClientConfig,
+		CheckTimeout:   60 * time.Second,
 	}
+}
+
+// KVConfig is the M5 run: profile mixed, 8 clients on 5 keys.
+func KVConfig() Config {
+	cfg := DefaultConfig()
+	cfg.Profile = sim.Profiles["mixed"]
+	cfg.Clients = 8
+	return cfg
 }
 
 // Result is the outcome of one run, written as one JSON line.
@@ -80,6 +101,14 @@ type Result struct {
 	FirstLeaderMS int64          `json:"first_leader_ms"`
 	Proposed      int            `json:"proposed"`
 	Committed     int            `json:"committed"`
+	OpsTotal      int            `json:"ops_total,omitempty"`
+	Definite      int            `json:"ops_definite,omitempty"`
+	Unknown       int            `json:"ops_unknown,omitempty"`
+	ByKind        map[string]int `json:"ops_by_kind,omitempty"`
+	CondOK        int            `json:"cond_ok,omitempty"`
+	CondFailed    int            `json:"cond_failed,omitempty"`
+	Sessions      int            `json:"sessions,omitempty"`
+	CheckMS       int64          `json:"check_ms,omitempty"`
 	Faults        map[string]int `json:"faults"`
 	LostDir       int            `json:"lost_dir_entries"`
 	LostBytes     int            `json:"lost_bytes"`
@@ -91,17 +120,33 @@ type Result struct {
 	TraceHash     string         `json:"trace_hash"`
 
 	Final []raft.Status `json:"-"` // every node's status at the end (down nodes: zero)
+
+	check   *check.Result
+	history []check.Op
 }
+
+// Visualize writes the checker's page for this run's history.
+func (r Result) Visualize(path string) error {
+	if r.check == nil {
+		return fmt.Errorf("raftsim: run %d had no client history", r.Seed)
+	}
+	return r.check.Visualize(path)
+}
+
+// History returns the client history (nil without clients).
+func (r Result) History() []check.Op { return r.history }
 
 // Run is one simulation in progress. Scripts get it to schedule actions.
 type Run struct {
-	Cfg   Config
-	World *sim.World
-	Host  *sim.Host
-	inv   *invariants
-	ids   []raft.ID
-	procs []*proc // current process per server (replaced on restart)
-	load  *loadGen
+	Cfg       Config
+	World     *sim.World
+	Host      *sim.Host
+	inv       *invariants
+	kv        *kvState
+	kvHistory []check.Op
+	ids       []raft.ID
+	procs     []*proc // current process per server (replaced on restart)
+	load      *loadGen
 }
 
 // Node returns the running node on server id, or nil if it is down.
@@ -144,12 +189,41 @@ func Execute(cfg Config) (res Result) {
 	if r.load != nil {
 		r.load.start()
 	}
+	if cfg.Clients > 0 {
+		r.startClients()
+	}
 	if cfg.Script != nil {
 		cfg.Script(r)
 	}
 	r.World.RunUntil(end)
 	r.inv.finish(r, end)
+	if r.kv != nil && r.inv.violation == "" {
+		r.checkClients()
+	}
 	return res
+}
+
+// checkClients runs Porcupine and the log witness on the client history.
+func (r *Run) checkClients() {
+	k := r.kv
+	hist, err := k.rec.History()
+	if err != nil {
+		panic(err)
+	}
+	r.kvHistory = hist
+	if msg := k.witness(r.inv.canon); msg != "" {
+		r.inv.fail(msg)
+	}
+	k.result = check.Check(hist, r.Cfg.CheckTimeout)
+	switch k.result.Verdict {
+	case check.Illegal:
+		r.inv.fail("linearizability: Porcupine found no valid order for the client history")
+	case check.Unknown:
+		r.inv.unknown = true
+	}
+	if len(k.unexpected) > 0 && r.inv.violation == "" {
+		r.inv.fail("harness: " + k.unexpected[0])
+	}
 }
 
 func newRun(cfg Config) *Run {
@@ -166,6 +240,7 @@ func newRun(cfg Config) *Run {
 		r.procs[id] = p
 		return p
 	})
+	r.Host.OnClientMessage = r.deliverToClient
 	r.inv = newInvariants(r)
 	w.SetAfterEvent(r.inv.afterEvent)
 	if cfg.ProposeEvery > 0 {
@@ -202,9 +277,36 @@ func (r *Run) result(nem *sim.Nemesis, end time.Duration) Result {
 	if r.load != nil {
 		res.Proposed = r.load.proposed
 	}
+	if k := r.kv; k != nil {
+		res.history = r.kvHistory
+		res.check = &k.result
+		res.CheckMS = k.result.Elapsed.Milliseconds()
+		res.Sessions = k.registrations
+		res.ByKind = map[string]int{}
+		for _, op := range r.kvHistory {
+			res.OpsTotal++
+			if op.Output.Unknown {
+				res.Unknown++
+				continue
+			}
+			res.Definite++
+			res.ByKind[op.Input.Kind.String()]++
+			switch op.Input.Kind {
+			case check.OpPutIfAbsent, check.OpCas, check.OpDebit, check.OpDeleteIfExists:
+				if op.Output.OK {
+					res.CondOK++
+				} else {
+					res.CondFailed++
+				}
+			}
+		}
+	}
 	switch {
 	case r.inv.violation != "":
 		res.Verdict = check.Illegal
+	case r.inv.unknown:
+		res.Verdict = check.Unknown
+		res.Violation = "checker ran out of time"
 	case r.inv.stuck != "":
 		res.Verdict = Stuck
 		res.Violation = r.inv.stuck
@@ -229,9 +331,11 @@ type proc struct {
 	run *Run
 	id  raft.ID
 	n   *node.Node
+	env sim.Env
 }
 
 func (p *proc) Start(env sim.Env) {
+	p.env = env
 	cfg := p.run.Cfg.Node
 	cfg.ID = p.id
 	cfg.Peers = slices.Clone(p.run.ids)
@@ -244,8 +348,13 @@ func (p *proc) Start(env sim.Env) {
 }
 
 func (p *proc) Receive(from sim.NodeID, payload any) {
-	if m, ok := payload.(raft.Message); ok && p.n != nil {
-		p.n.Receive(m)
+	switch m := payload.(type) {
+	case raft.Message:
+		if p.n != nil {
+			p.n.Receive(m)
+		}
+	case KVRequest:
+		p.handleClient(from, m)
 	}
 }
 

@@ -62,6 +62,24 @@ func Step(s Item, in Input, out Output) (bool, Item) {
 	return true, next
 }
 
+// Apply runs one operation sequentially and returns the output a correct
+// store must give and the new state. The log-witness check uses it to replay
+// the committed log.
+func Apply(s Item, in Input) (Output, Item) {
+	if in.Kind == OpGet {
+		return Output{Found: s.Exists, Value: s.V}, s
+	}
+	ok, next := apply(s, in)
+	if !ok {
+		return Output{OK: false}, s
+	}
+	out := Output{OK: true}
+	if in.Kind == OpDebit || in.Kind == OpCredit {
+		out.Value = next.V
+	}
+	return out, next
+}
+
 // getMatches reports whether a Get could have returned out in state s.
 func getMatches(s Item, out Output) bool {
 	if out.Unknown {

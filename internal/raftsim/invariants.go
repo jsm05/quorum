@@ -32,6 +32,7 @@ type invariants struct {
 
 	violation string
 	stuck     string
+	unknown   bool
 }
 
 type voteKey struct {
@@ -280,6 +281,11 @@ func (iv *invariants) Applied(id raft.ID, e raft.Entry, r kv.Result) {
 	case i == len(iv.canon)+1:
 		iv.canon = append(iv.canon, e)
 		iv.canonTerm = append(iv.canonTerm, iv.maxTerm)
+		if k := iv.run.kv; k != nil {
+			if msg := k.onCanonicalApply(e, r); msg != "" {
+				iv.fail(msg)
+			}
+		}
 	default:
 		iv.fail(fmt.Sprintf("INV-5: node %d applied index %d before anyone applied %d", id, i, len(iv.canon)+1))
 	}
