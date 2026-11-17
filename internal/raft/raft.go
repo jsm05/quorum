@@ -16,6 +16,7 @@ type Config struct {
 	ElectionTicks  int  // minimum election timeout; the real one is random in [E, 2E)
 	HeartbeatTicks int
 	PreVote        bool
+	CheckQuorum    bool       // a leader that cannot hear a majority for an election timeout steps down
 	Rand           *rand.Rand // seeded by the caller
 
 	MaxEntriesPerMsg int // entries per AppendEntries [256]
@@ -78,6 +79,12 @@ type Raft struct {
 	maxInflight int
 	chunkSize   int
 
+	checkQuorum  bool
+	active       map[ID]bool         // leader: peers heard from since the last quorum check
+	reads        map[uint64]*readReq // leader: ReadIndex rounds waiting for acks
+	pendingReads []uint64            // leader: reads waiting for its first commit in this term
+	readStates   []ReadState         // confirmed reads, handed out by Ready
+
 	snap      *Snapshot // latest local snapshot, sent to followers that fell behind it
 	recv      *recvSnap // follower: snapshot chunks received so far
 	toInstall *Snapshot // follower: a complete snapshot for the driver to install
@@ -90,6 +97,13 @@ type Raft struct {
 
 	msgs   []Message // outbox, handed out by Ready
 	prevHS HardState // last hard state handed out by Ready
+}
+
+// readReq is one ReadIndex round: the commit index when the read arrived,
+// and who has confirmed this node still leads.
+type readReq struct {
+	index uint64
+	acks  map[ID]bool
 }
 
 // recvSnap is a snapshot being received chunk by chunk.
@@ -120,6 +134,7 @@ func New(cfg Config, hs HardState, snap SnapshotMeta, entries []Entry) *Raft {
 		maxEntries:     cfg.MaxEntriesPerMsg,
 		maxInflight:    cfg.MaxInflight,
 		chunkSize:      cfg.SnapshotChunk,
+		checkQuorum:    cfg.CheckQuorum,
 	}
 	if r.chunkSize <= 0 {
 		r.chunkSize = 64 << 10
@@ -164,7 +179,15 @@ func (r *Raft) resetTimers() {
 	r.randomizedTimeout = r.electionTicks + r.rng.IntN(r.electionTicks)
 }
 
+// dropReads forgets reads in progress: only a leader can confirm them. The
+// driver fails their waiters and the clients retry elsewhere.
+func (r *Raft) dropReads() {
+	r.reads = nil
+	r.pendingReads = nil
+}
+
 func (r *Raft) becomeFollower(term uint64, lead ID) {
+	r.dropReads()
 	if term > r.term {
 		r.term = term
 		r.vote = None
@@ -197,6 +220,8 @@ func (r *Raft) becomeLeader() {
 	r.lead = r.id
 	r.resetTimers()
 	r.resetProgress()
+	r.active = map[ID]bool{}
+	r.reads = map[uint64]*readReq{}
 	// Paper section 8: a new leader commits a no-op in its own term. Until
 	// it does, it cannot tell which earlier entries are committed (Figure
 	// 8), and it must not serve reads.
@@ -231,6 +256,17 @@ func (r *Raft) Tick() {
 			r.heartbeatElapsed = 0
 			r.heartbeat()
 		}
+		r.electionElapsed++
+		if r.electionElapsed >= r.electionTicks {
+			r.electionElapsed = 0
+			if r.checkQuorum && !r.quorumActive() {
+				// Cut off from a majority: stop accepting work it cannot
+				// commit, and let clients find the real leader.
+				r.becomeFollower(r.term, None)
+				return
+			}
+			r.active = map[ID]bool{}
+		}
 		return
 	}
 	r.electionElapsed++
@@ -243,6 +279,18 @@ func (r *Raft) Tick() {
 // minimum election timeout. While it has, it ignores vote requests from
 // higher terms, so a node that was cut off cannot depose a healthy leader
 // (thesis 4.2.3).
+// quorumActive reports whether the leader heard from a majority (itself
+// included) since the last check.
+func (r *Raft) quorumActive() bool {
+	n := 1
+	for _, p := range r.peers {
+		if p != r.id && r.active[p] {
+			n++
+		}
+	}
+	return n >= r.quorum()
+}
+
 func (r *Raft) inLease() bool {
 	if r.role == Leader {
 		return true
@@ -342,6 +390,9 @@ func (r *Raft) Step(m Message) {
 		return
 	}
 
+	if r.role == Leader && m.Term == r.term {
+		r.active[m.From] = true
+	}
 	switch m.Type {
 	case MsgPreVote, MsgVote:
 		r.handleVoteRequest(m)
@@ -600,6 +651,10 @@ func (r *Raft) handleAppendResponse(m Message) {
 	if pr == nil {
 		return
 	}
+	if m.Context != 0 {
+		// Any reply in our term, accept or reject, confirms we still lead.
+		r.ackRead(m.From, m.Context)
+	}
 	if m.Reject {
 		if m.Index <= pr.match {
 			return // stale: we already know they have more than this
@@ -661,7 +716,62 @@ func (r *Raft) maybeCommit() bool {
 			r.sendCommit(p, r.prs[p]) // tell followers now rather than at the next heartbeat
 		}
 	}
+	if len(r.pendingReads) > 0 && r.log.term(r.commit) == r.term {
+		pending := r.pendingReads
+		r.pendingReads = nil
+		for _, ctx := range pending {
+			r.startRead(ctx)
+		}
+	}
 	return true
+}
+
+// ---- Linearizable reads (thesis 6.4) ----
+
+// ReadIndex asks for a point at which a read may be served without going
+// through the log. Once a majority confirms this node still leads, a
+// ReadState{ctx, index} comes out in Ready; the driver serves the read
+// after applying up to index.
+//
+// A new leader does not know the latest commit index until it commits an
+// entry of its own term (its no-op), so reads wait for that first.
+func (r *Raft) ReadIndex(ctx uint64) error {
+	if r.role != Leader {
+		return ErrNotLeader
+	}
+	if r.log.term(r.commit) != r.term && !bugs.On(bugs.B12) { // B12: serve before the no-op commits
+		r.pendingReads = append(r.pendingReads, ctx)
+		return nil
+	}
+	r.startRead(ctx)
+	return nil
+}
+
+func (r *Raft) startRead(ctx uint64) {
+	if len(r.peers) == 1 {
+		r.readStates = append(r.readStates, ReadState{Ctx: ctx, Index: r.commit})
+		return
+	}
+	r.reads[ctx] = &readReq{index: r.commit, acks: map[ID]bool{r.id: true}}
+	for _, p := range r.peers {
+		if p != r.id {
+			pr := r.prs[p]
+			anchor := max(pr.match, r.log.offset)
+			r.send(Message{Type: MsgApp, To: p, Index: anchor, LogTerm: r.log.term(anchor), Commit: r.commit, Context: ctx})
+		}
+	}
+}
+
+func (r *Raft) ackRead(from ID, ctx uint64) {
+	rr := r.reads[ctx]
+	if rr == nil {
+		return
+	}
+	rr.acks[from] = true
+	if len(rr.acks) >= r.quorum() {
+		delete(r.reads, ctx)
+		r.readStates = append(r.readStates, ReadState{Ctx: ctx, Index: rr.index})
+	}
 }
 
 // Propose appends a client command and returns the index and term it got.
@@ -684,7 +794,7 @@ func (r *Raft) Propose(data []byte) (index, term uint64, err error) {
 func (r *Raft) handleAppend(m Message) {
 	if m.Index < r.commit {
 		// Everything up to our commit index already matches the leader.
-		r.send(Message{Type: MsgAppResp, To: m.From, Index: r.commit})
+		r.send(Message{Type: MsgAppResp, To: m.From, Index: r.commit, Context: m.Context})
 		return
 	}
 	if m.Index > r.log.lastIndex() || r.log.term(m.Index) != m.LogTerm {
@@ -695,7 +805,7 @@ func (r *Raft) handleAppend(m Message) {
 			hintTerm = r.log.term(m.Index)
 			hint = max(r.log.firstIndexOfRun(m.Index), r.commit+1)
 		}
-		r.send(Message{Type: MsgAppResp, To: m.From, Reject: true, Index: m.Index, RejectHint: hint, LogTerm: hintTerm})
+		r.send(Message{Type: MsgAppResp, To: m.From, Reject: true, Index: m.Index, RejectHint: hint, LogTerm: hintTerm, Context: m.Context})
 		return
 	}
 	r.appendEntries(m.Entries)
@@ -705,7 +815,7 @@ func (r *Raft) handleAppend(m Message) {
 	if c := min(m.Commit, lastNew); c > r.commit {
 		r.commit = c
 	}
-	r.send(Message{Type: MsgAppResp, To: m.From, Index: lastNew})
+	r.send(Message{Type: MsgAppResp, To: m.From, Index: lastNew, Context: m.Context})
 }
 
 // appendEntries adds entries from the leader, skipping the ones we already
@@ -745,15 +855,16 @@ func (r *Raft) appendEntries(ents []Entry) {
 
 // HasReady reports whether Ready would return anything.
 func (r *Raft) HasReady() bool {
-	return r.toInstall != nil || len(r.msgs) > 0 || r.hardState() != r.prevHS ||
+	return r.toInstall != nil || len(r.msgs) > 0 || len(r.readStates) > 0 || r.hardState() != r.prevHS ||
 		r.log.lastIndex() > r.stabled || min(r.commit, r.stabled) > r.applied
 }
 
 // Ready returns the work to do. The caller must persist HardState and
 // Entries before sending Messages, then call Advance.
 func (r *Raft) Ready() Ready {
-	rd := Ready{Messages: r.msgs, Snapshot: r.toInstall}
+	rd := Ready{Messages: r.msgs, Snapshot: r.toInstall, ReadStates: r.readStates}
 	r.msgs = nil
+	r.readStates = nil
 	if hs := r.hardState(); hs != r.prevHS {
 		rd.HardState = &hs
 	}

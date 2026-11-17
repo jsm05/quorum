@@ -80,6 +80,14 @@ type Message struct {
 	Reject     bool
 	RejectHint uint64
 	Snapshot   *SnapshotChunk
+	Context    uint64 // ReadIndex round this heartbeat belongs to; echoed in the reply
+}
+
+// ReadState says a read with this context may be served once the state
+// machine has applied up to Index (thesis 6.4).
+type ReadState struct {
+	Ctx   uint64
+	Index uint64
 }
 
 // SnapshotMeta identifies a snapshot: the last log entry it covers.
@@ -119,11 +127,12 @@ func (r Role) String() string {
 // Ready is the work the caller must do after feeding Raft an event. See the
 // package doc for the order.
 type Ready struct {
-	Snapshot         *Snapshot  // follower: install this first (save it, restore the state machine)
-	HardState        *HardState // nil if unchanged since the last Ready
-	Entries          []Entry    // new or replaced log entries to persist
-	Messages         []Message  // send after HardState and Entries are durable
-	CommittedEntries []Entry    // apply in order
+	Snapshot         *Snapshot   // follower: install this first (save it, restore the state machine)
+	HardState        *HardState  // nil if unchanged since the last Ready
+	Entries          []Entry     // new or replaced log entries to persist
+	Messages         []Message   // send after HardState and Entries are durable
+	CommittedEntries []Entry     // apply in order
+	ReadStates       []ReadState // reads confirmed by a majority: serve once applied to Index
 }
 
 // Status is a read-only snapshot of a node, for tests and the simulator's

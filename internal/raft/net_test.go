@@ -18,6 +18,7 @@ type testNet struct {
 	logs    map[ID][]Entry
 	applied map[ID][]Entry
 	snaps   map[ID]Snapshot // last snapshot installed on each node
+	rs      map[ID][]ReadState
 	cfgFn   func(*Config)
 	drop    func(Message) bool // if set, messages it returns true for are lost
 	rounds  int                // delivery rounds run so far
@@ -36,6 +37,7 @@ func newNetWithLogs(t *testing.T, n int, cfgFn func(*Config), logs map[ID][]uint
 	tn := &testNet{
 		t: t, nodes: map[ID]*Raft{}, cut: map[[2]ID]bool{},
 		hs: map[ID]HardState{}, logs: map[ID][]Entry{}, applied: map[ID][]Entry{}, snaps: map[ID]Snapshot{},
+		rs:    map[ID][]ReadState{},
 		cfgFn: cfgFn,
 	}
 	for i := 1; i <= n; i++ {
@@ -136,6 +138,7 @@ func (tn *testNet) drain(id ID) []Message {
 		tn.persist(id, rd)
 		msgs = append(msgs, rd.Messages...)
 		tn.applied[id] = append(tn.applied[id], rd.CommittedEntries...)
+		tn.rs[id] = append(tn.rs[id], rd.ReadStates...)
 		r.Advance(rd)
 	}
 	return msgs
