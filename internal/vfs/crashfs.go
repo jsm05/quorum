@@ -43,7 +43,14 @@ type CrashFS struct {
 type inode struct {
 	data   []byte // what reads see now
 	synced []byte // what survives a crash (a separate copy, never aliased)
+	// dirtyFrom is the lowest offset changed since the last Sync. Bytes
+	// before it are identical in data and synced, so Sync only copies the
+	// rest. Without this every Sync would copy the whole file, and a long
+	// WAL would make the simulator quadratic.
+	dirtyFrom int
 }
+
+func (ino *inode) markDirty(off int) { ino.dirtyFrom = min(ino.dirtyFrom, off) }
 
 // RestartOptions controls what a crash does to unsynced data.
 type RestartOptions struct {
@@ -118,6 +125,7 @@ func (c *CrashFS) Create(name string) (File, error) {
 	ino, ok := c.live[p]
 	if ok {
 		ino.data = nil // truncate in place, like O_TRUNC; not durable until Sync
+		ino.markDirty(0)
 	} else {
 		ino = &inode{}
 		c.live[p] = ino
@@ -316,6 +324,7 @@ func (c *CrashFS) Restart(opts RestartOptions) CrashReport {
 		rep.LostBytes += max(0, len(ino.data)-len(keep))
 		ino.data = bytes.Clone(keep)
 		ino.synced = bytes.Clone(keep)
+		ino.dirtyFrom = len(keep)
 	}
 
 	c.crashed = false
@@ -352,6 +361,7 @@ func (f *crashFile) Write(p []byte) (int, error) {
 	if err := f.fs.step(); err != nil {
 		return 0, err
 	}
+	f.ino.markDirty(len(f.ino.data))
 	f.ino.data = append(f.ino.data, p...)
 	return len(p), nil
 }
@@ -377,7 +387,9 @@ func (f *crashFile) Sync() error {
 	if err := f.fs.step(); err != nil {
 		return err
 	}
-	f.ino.synced = bytes.Clone(f.ino.data)
+	ino := f.ino
+	ino.synced = append(ino.synced[:ino.dirtyFrom], ino.data[ino.dirtyFrom:]...)
+	ino.dirtyFrom = len(ino.data)
 	return nil
 }
 
@@ -391,6 +403,7 @@ func (f *crashFile) Truncate(size int64) error {
 	if err := f.fs.step(); err != nil {
 		return err
 	}
+	f.ino.markDirty(int(min(size, int64(len(f.ino.data)))))
 	if size <= int64(len(f.ino.data)) {
 		f.ino.data = f.ino.data[:size]
 	} else {
