@@ -1,6 +1,7 @@
 package node
 
 import (
+	"errors"
 	"math/rand/v2"
 	"reflect"
 	"testing"
@@ -41,7 +42,7 @@ func TestRebuildOverride(t *testing.T) {
 		entryRec(2, 2), // a new leader replaced index 2 onwards
 		{Type: wal.TypeHardState, Data: encodeHardState(raft.HardState{Term: 2, Vote: 1, Commit: 9})},
 	}
-	hs, log, err := rebuild(recs)
+	hs, log, err := rebuild(recs, raft.SnapshotMeta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestRebuildOverride(t *testing.T) {
 	if hs.Term != 2 || hs.Vote != 1 || hs.Commit != 2 {
 		t.Fatalf("hard state %+v, want term 2 vote 1 commit capped to 2", hs)
 	}
-	if _, _, err := rebuild([]wal.Record{entryRec(1, 1), entryRec(3, 1)}); err == nil {
+	if _, _, err := rebuild([]wal.Record{entryRec(1, 1), entryRec(3, 1)}, raft.SnapshotMeta{}); err == nil {
 		t.Fatal("a gap in the log was accepted")
 	}
 }
@@ -159,5 +160,68 @@ func TestProposeReturnsResult(t *testing.T) {
 		Update: &kv.Update{Add: []kv.AddAction{{Attr: "balance", Delta: 7}}}, ReturnNew: true}), done))
 	if len(got) != 2 || got[1].Status != kv.StatusOK || got[1].Item["balance"].N != 7 {
 		t.Fatalf("results %+v", got)
+	}
+}
+
+// rebuild with a snapshot keeps only the entries after it, accepts a jump
+// the snapshot covers, refuses a gap it does not cover (INV-12), and drops
+// the log if it disagrees with the snapshot at its index.
+func TestRebuildWithSnapshot(t *testing.T) {
+	snap := raft.SnapshotMeta{Index: 3, Term: 1}
+	_, log, err := rebuild([]wal.Record{entryRec(1, 1), entryRec(2, 1), entryRec(3, 1), entryRec(4, 2)}, snap)
+	if err != nil || len(log) != 1 || log[0].Index != 4 {
+		t.Fatalf("log %+v, %v; want just entry 4", log, err)
+	}
+	// Old log 1..2, then (after an installed snapshot at 3) entries from 4.
+	_, log, err = rebuild([]wal.Record{entryRec(1, 1), entryRec(2, 1), entryRec(4, 2)}, snap)
+	if err != nil || len(log) != 1 || log[0].Index != 4 {
+		t.Fatalf("jump covered by snapshot: %+v, %v", log, err)
+	}
+	// A gap past the snapshot is refused.
+	if _, _, err = rebuild([]wal.Record{entryRec(5, 2)}, snap); !errors.Is(err, ErrLogGap) {
+		t.Fatalf("gap: err = %v, want ErrLogGap", err)
+	}
+	// The log has index 3 in term 2 but the snapshot says term 1: drop it.
+	_, log, err = rebuild([]wal.Record{entryRec(1, 1), entryRec(2, 1), entryRec(3, 2), entryRec(4, 2)}, snap)
+	if err != nil || len(log) != 0 {
+		t.Fatalf("mismatch: %+v, %v; want empty log", log, err)
+	}
+}
+
+// A single node snapshots every 10 entries, keeps its WAL short, and comes
+// back after a crash with the same state.
+func TestSnapshotAndRestart(t *testing.T) {
+	fs := vfs.NewCrashFS(rand.New(rand.NewPCG(1, 1)))
+	cfg := Config{ID: 0, Peers: []raft.ID{0}, SnapshotThreshold: 10, TrailingEntries: 2}
+	env := &fakeEnv{fs: fs}
+	n, err := Start(cfg, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.runTimers(100)
+	var sess uint64
+	n.Propose(kv.Encode(kv.Command{Kind: kv.CmdRegister}), func(r kv.Result, _ error) { sess = r.Session })
+	for i := 1; i <= 35; i++ {
+		n.Propose(kv.Encode(kv.Command{Kind: kv.CmdUpdate, Session: sess, Seq: uint64(i), Key: "a",
+			Update: &kv.Update{Add: []kv.AddAction{{Attr: "v", Delta: 1}}}}), nil)
+	}
+	if n.SnapIndex() < 30 {
+		t.Fatalf("snapshot index %d, want at least 30", n.SnapIndex())
+	}
+	if n.WALSegments() > 2 {
+		t.Fatalf("%d WAL segments after snapshots, want at most 2", n.WALSegments())
+	}
+	before := n.StateHash()
+	fs.Crash()
+	fs.Restart(vfs.RestartOptions{})
+	n2, err := Start(cfg, &fakeEnv{fs: fs}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n2.StateHash() != before {
+		t.Fatal("state after restart differs from before")
+	}
+	if it, _ := n2.SM().Get("a"); it["v"].N != 35 {
+		t.Fatalf("v = %d after restart, want 35", it["v"].N)
 	}
 }

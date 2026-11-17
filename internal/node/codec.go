@@ -57,15 +57,26 @@ func decodeHardState(b []byte) (raft.HardState, error) {
 	}, nil
 }
 
-// rebuild turns replayed WAL records into Raft's persisted state.
+// ErrLogGap means the log on disk does not reach back to the snapshot: some
+// entries between the snapshot and the first logged entry are missing
+// (INV-12). The node refuses to start.
+var ErrLogGap = errors.New("node: log does not reach back to the snapshot (INV-12)")
+
+// rebuild turns replayed WAL records into Raft's persisted state, given the
+// snapshot the state machine was restored from (zero if none).
 //
 // Records are applied in order. An entry at index i replaces whatever was at
 // i and drops everything after it, because a follower only ever rewrites its
-// log from a conflict point onwards (etcd uses the same rule). The last hard
-// state wins.
-func rebuild(recs []wal.Record) (raft.HardState, []raft.Entry, error) {
+// log from a conflict point onwards (etcd uses the same rule). An entry that
+// jumps forward past a gap is only allowed if the snapshot covers the gap:
+// that happens after installing a leader's snapshot. The last hard state
+// wins. Entries up to the snapshot index are dropped; if the log disagrees
+// with the snapshot at its index, the whole log is dropped.
+func rebuild(recs []wal.Record, snap raft.SnapshotMeta) (raft.HardState, []raft.Entry, error) {
 	hs := raft.HardState{Vote: raft.None}
 	var log []raft.Entry
+	var base uint64 // log[0] has index base+1
+	started := false
 	for _, r := range recs {
 		switch r.Type {
 		case wal.TypeEntry:
@@ -73,10 +84,18 @@ func rebuild(recs []wal.Record) (raft.HardState, []raft.Entry, error) {
 			if err != nil {
 				return hs, nil, err
 			}
-			if e.Index == 0 || e.Index > uint64(len(log))+1 {
-				return hs, nil, fmt.Errorf("%w: entry %d after a log of %d", errBadRecord, e.Index, len(log))
+			switch {
+			case e.Index == 0:
+				return hs, nil, fmt.Errorf("%w: entry with index 0", errBadRecord)
+			case !started || e.Index <= base || e.Index > base+uint64(len(log))+1:
+				// First entry, or a jump: start the log over from here.
+				if started && e.Index > base+uint64(len(log))+1 && e.Index > snap.Index+1 {
+					return hs, nil, fmt.Errorf("%w: entry %d after a log ending at %d, snapshot at %d", ErrLogGap, e.Index, base+uint64(len(log)), snap.Index)
+				}
+				base, log, started = e.Index-1, []raft.Entry{e}, true
+			default:
+				log = append(log[:e.Index-base-1], e)
 			}
-			log = append(log[:e.Index-1], e)
 		case wal.TypeHardState:
 			h, err := decodeHardState(r.Data)
 			if err != nil {
@@ -85,6 +104,20 @@ func rebuild(recs []wal.Record) (raft.HardState, []raft.Entry, error) {
 			hs = h
 		}
 	}
-	hs.Commit = min(hs.Commit, uint64(len(log)))
-	return hs, log, nil
+	// Keep only what comes after the snapshot.
+	if started && base > snap.Index {
+		return hs, nil, fmt.Errorf("%w: log starts at %d, snapshot at %d", ErrLogGap, base+1, snap.Index)
+	}
+	var after []raft.Entry
+	if started && snap.Index >= base {
+		if k := snap.Index - base; k <= uint64(len(log)) {
+			matches := snap.Index == 0 || (k >= 1 && log[k-1].Term == snap.Term)
+			if snap.Index == base || matches {
+				after = log[k:]
+			}
+		}
+	}
+	last := snap.Index + uint64(len(after))
+	hs.Commit = min(hs.Commit, last)
+	return hs, after, nil
 }

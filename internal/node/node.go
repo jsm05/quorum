@@ -27,6 +27,10 @@ type Env interface {
 // that no command takes effect twice.
 type Observer interface {
 	Applied(id raft.ID, e raft.Entry, r kv.Result)
+	// Restored is called when the state machine is replaced by a snapshot,
+	// with the state's hash right after. installed is true for a snapshot
+	// received from the leader, false for one loaded at restart.
+	Restored(id raft.ID, index uint64, hash uint64, installed bool)
 }
 
 // ErrProposalLost means a different entry was committed at the index a
@@ -49,7 +53,16 @@ type Config struct {
 	DiskLatency    time.Duration // [0] time from writing a Ready to learning it is durable
 	Dir            string        // ["raft"]
 	WAL            wal.Options
-	MaxSessions    int // [kv.DefaultMaxSessions]
+	MaxSessions    int    // [kv.DefaultMaxSessions]
+	SnapDir        string // ["snap"]
+
+	// SnapshotThreshold: take a snapshot once this many entries have been
+	// applied since the last one [10,000]. TrailingEntries are kept in the
+	// log after a snapshot so a slightly slow follower can catch up without
+	// one [1,000]. SnapshotChunk is the InstallSnapshot chunk size [64 KiB].
+	SnapshotThreshold uint64
+	TrailingEntries   uint64
+	SnapshotChunk     int
 }
 
 func (c Config) withDefaults() Config {
@@ -65,6 +78,15 @@ func (c Config) withDefaults() Config {
 	if c.Dir == "" {
 		c.Dir = "raft"
 	}
+	if c.SnapDir == "" {
+		c.SnapDir = "snap"
+	}
+	if c.SnapshotThreshold == 0 {
+		c.SnapshotThreshold = 10000
+	}
+	if c.TrailingEntries == 0 {
+		c.TrailingEntries = 1000
+	}
 	return c
 }
 
@@ -76,8 +98,9 @@ type Node struct {
 	raft *raft.Raft
 	wal  *wal.WAL
 
-	sm      *kv.MemSM
-	waiters map[uint64]waiter // by log index
+	sm        *kv.MemSM
+	waiters   map[uint64]waiter // by log index
+	snapIndex uint64            // index of the latest durable snapshot
 
 	persisting bool           // a Ready is written and waiting for PersistDone
 	dead       bool           // a storage error happened; the node does nothing more
@@ -87,22 +110,40 @@ type Node struct {
 // Start opens the WAL, rebuilds Raft from it and starts the tick loop.
 func Start(cfg Config, env Env, obs Observer) (*Node, error) {
 	cfg = cfg.withDefaults()
+	sm := kv.NewMemSM(cfg.MaxSessions)
+	snap, err := loadSnapshot(env.FS(), cfg.SnapDir)
+	if err != nil {
+		return nil, fmt.Errorf("node %d: %w", cfg.ID, err)
+	}
+	if snap != nil {
+		if err := sm.Restore(snap.Data); err != nil {
+			return nil, fmt.Errorf("node %d: restore snapshot %d: %w", cfg.ID, snap.Meta.Index, err)
+		}
+		if obs != nil {
+			obs.Restored(cfg.ID, snap.Meta.Index, sm.Hash(), false)
+		}
+	}
+	var meta raft.SnapshotMeta
+	if snap != nil {
+		meta = snap.Meta
+	}
 	w, rp, err := wal.Open(env.FS(), cfg.Dir, cfg.WAL)
 	if err != nil {
 		return nil, fmt.Errorf("node %d: open wal: %w", cfg.ID, err)
 	}
-	hs, entries, err := rebuild(rp.Records)
+	hs, entries, err := rebuild(rp.Records, meta)
 	if err != nil {
 		return nil, fmt.Errorf("node %d: rebuild: %w", cfg.ID, err)
 	}
 	n := &Node{
-		cfg:     cfg,
-		env:     env,
-		obs:     obs,
-		wal:     w,
-		synced:  hs,
-		sm:      kv.NewMemSM(cfg.MaxSessions),
-		waiters: map[uint64]waiter{},
+		cfg:       cfg,
+		env:       env,
+		obs:       obs,
+		wal:       w,
+		synced:    hs,
+		sm:        sm,
+		waiters:   map[uint64]waiter{},
+		snapIndex: meta.Index,
 		raft: raft.New(raft.Config{
 			ID:             cfg.ID,
 			Peers:          cfg.Peers,
@@ -110,7 +151,11 @@ func Start(cfg Config, env Env, obs Observer) (*Node, error) {
 			HeartbeatTicks: cfg.HeartbeatTicks,
 			PreVote:        true,
 			Rand:           env.Rand(),
-		}, hs, raft.SnapshotMeta{}, entries),
+			SnapshotChunk:  cfg.SnapshotChunk,
+		}, hs, meta, entries),
+	}
+	if snap != nil {
+		n.raft.SetSnapshot(*snap) // so it can bring followers up to date if it leads
 	}
 	env.Logf("start: term %d vote %d, %d entries, %d torn bytes", hs.Term, hs.Vote, len(entries), rp.TornBytes)
 	env.After(cfg.Tick, n.onTick)
@@ -160,6 +205,12 @@ func (n *Node) drain() {
 	for !n.dead && !n.persisting && n.raft.HasReady() {
 		rd := n.raft.Ready()
 		rd = n.sendEarly(rd)
+		if rd.Snapshot != nil {
+			if err := n.install(*rd.Snapshot); err != nil {
+				n.die(err)
+				return
+			}
+		}
 		if err := n.persist(rd); err != nil {
 			n.die(err)
 			return
@@ -173,7 +224,90 @@ func (n *Node) drain() {
 			return
 		}
 		n.persistDone(rd)
+		if err := n.maybeSnapshot(); err != nil {
+			n.die(err)
+			return
+		}
 	}
+}
+
+// maybeSnapshot takes a snapshot once enough entries have been applied
+// since the last one, then lets go of the log behind it.
+func (n *Node) maybeSnapshot() error {
+	st := n.raft.Status()
+	if st.Applied < n.snapIndex+n.cfg.SnapshotThreshold {
+		return nil
+	}
+	e, ok := n.raft.Entry(st.Applied)
+	if !ok {
+		return nil
+	}
+	snap := raft.Snapshot{Meta: raft.SnapshotMeta{Index: st.Applied, Term: e.Term}, Data: n.sm.Snapshot()}
+	if err := saveSnapshot(n.env.FS(), n.cfg.SnapDir, snap); err != nil {
+		return err
+	}
+	if err := n.rewriteWAL(snap.Meta.Index); err != nil {
+		return err
+	}
+	n.snapIndex = snap.Meta.Index
+	n.raft.SetSnapshot(snap)
+	if snap.Meta.Index > n.cfg.TrailingEntries {
+		n.raft.Compact(max(snap.Meta.Index-n.cfg.TrailingEntries, st.SnapIndex))
+	}
+	return nil
+}
+
+// install saves a snapshot received from the leader and restores the state
+// machine from it. The snapshot file is made durable before the WAL is cut,
+// so a crash in between leaves either the old state or the new one.
+func (n *Node) install(snap raft.Snapshot) error {
+	if err := saveSnapshot(n.env.FS(), n.cfg.SnapDir, snap); err != nil {
+		return err
+	}
+	if err := n.sm.Restore(snap.Data); err != nil {
+		return fmt.Errorf("install snapshot %d: %w", snap.Meta.Index, err)
+	}
+	if n.obs != nil {
+		n.obs.Restored(n.cfg.ID, snap.Meta.Index, n.sm.Hash(), true)
+	}
+	if err := n.rewriteWAL(snap.Meta.Index); err != nil {
+		return err
+	}
+	n.snapIndex = snap.Meta.Index
+	n.raft.SetSnapshot(snap)
+	// Proposals at indexes the snapshot covers will never be applied here.
+	for idx, w := range n.waiters {
+		if idx <= snap.Meta.Index {
+			delete(n.waiters, idx)
+			w.done(kv.Result{}, ErrProposalLost)
+		}
+	}
+	return nil
+}
+
+// rewriteWAL starts a new WAL segment holding the latest durable hard state
+// and the durable entries after the snapshot, then removes every older
+// segment. Writing them again is cheap (it is only the tail) and makes the
+// new segment complete on its own.
+func (n *Node) rewriteWAL(snapIndex uint64) error {
+	seg, err := n.wal.Rotate()
+	if err != nil {
+		return err
+	}
+	recs := []wal.Record{{Type: wal.TypeHardState, Data: encodeHardState(n.synced)}}
+	st := n.raft.Status()
+	for i := snapIndex + 1; i <= st.Stabled; i++ {
+		if e, ok := n.raft.Entry(i); ok {
+			recs = append(recs, wal.Record{Type: wal.TypeEntry, Data: encodeEntry(e)})
+		}
+	}
+	if _, err := n.wal.Append(recs...); err != nil {
+		return err
+	}
+	if err := n.wal.Sync(); err != nil {
+		return err
+	}
+	return n.wal.RemoveBefore(seg)
 }
 
 // persist writes a Ready's entries, then its hard state, and fsyncs. The
@@ -273,6 +407,12 @@ func (n *Node) SyncedHardState() raft.HardState { return n.synced }
 
 // StateHash returns the state machine's hash.
 func (n *Node) StateHash() uint64 { return n.sm.Hash() }
+
+// SnapIndex returns the index of the latest durable snapshot.
+func (n *Node) SnapIndex() uint64 { return n.snapIndex }
+
+// WALSegments returns how many WAL segments are on disk.
+func (n *Node) WALSegments() int { return len(n.wal.Segments()) }
 
 // SM returns the state machine, for local reads. A local read is only
 // linearizable if the caller has made sure of it (ReadIndex, M6).

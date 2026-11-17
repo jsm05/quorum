@@ -80,6 +80,12 @@ var Profiles = map[string]Profile{
 		MinGap:  500 * time.Millisecond, MaxGap: 2 * time.Second,
 		MinLen: 500 * time.Millisecond, MaxLen: 3 * time.Second,
 	},
+	"snapshot-heavy": {
+		Name:    "snapshot-heavy",
+		Weights: weights(append(append(slices.Clone(crashFaults), partitionFaults...), FDrop, FDup, FPause)...),
+		MinGap:  time.Second, MaxGap: 3 * time.Second,
+		MinLen: time.Second, MaxLen: 5 * time.Second,
+	},
 	"partition-heavy": {
 		Name:    "partition-heavy",
 		Weights: weights(append(slices.Clone(partitionFaults), FPause)...),

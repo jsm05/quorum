@@ -283,6 +283,16 @@ func (w *WAL) rotate() error {
 	return w.createSegment(w.segments[len(w.segments)-1] + 1)
 }
 
+// Rotate syncs the current segment and starts a new one, returning its
+// number. The node uses it after a snapshot: it writes what must survive
+// into the new segment, then removes everything before it.
+func (w *WAL) Rotate() (uint64, error) {
+	if err := w.rotate(); err != nil {
+		return 0, err
+	}
+	return w.segments[len(w.segments)-1], nil
+}
+
 // Sync makes every appended record durable.
 func (w *WAL) Sync() error {
 	if err := w.f.Sync(); err != nil {

@@ -19,10 +19,16 @@ type invariants struct {
 	maxSentTerm []uint64            // INV-6: highest own term each node has put in a message
 	views       []view              // INV-6: last status seen, per incarnation
 
-	canon     []raft.Entry // INV-5: the first entry any node applied at each index
-	canonTerm []uint64     // highest term in the cluster when each canon entry was first applied
-	leaders   []leaderView // INV-2: each node's log while it leads
-	events    int
+	canon      []raft.Entry // INV-5: the first entry any node applied at each index
+	shadow     *kv.MemSM    // INV-11: the canonical log replayed in one place
+	shadowHash []uint64     // state hash after each canonical index
+	restores   int
+	installs   int
+	snapshots  int
+	maxLogLen  uint64
+	canonTerm  []uint64     // highest term in the cluster when each canon entry was first applied
+	leaders    []leaderView // INV-2: each node's log while it leads
+	events     int
 
 	leaderChanges int
 	lastLeadTerm  uint64
@@ -60,6 +66,7 @@ func newInvariants(r *Run) *invariants {
 		maxSentTerm: make([]uint64, r.Cfg.Servers),
 		views:       make([]view, r.Cfg.Servers),
 		leaders:     make([]leaderView, r.Cfg.Servers),
+		shadow:      kv.NewMemSM(r.Cfg.Node.MaxSessions),
 		firstLeader: -1,
 		liveAt:      -1,
 	}
@@ -86,6 +93,12 @@ func (iv *invariants) afterEvent() {
 			continue
 		}
 		st := n.Status()
+		if v.n == n && st.SnapIndex > v.st.SnapIndex {
+			iv.snapshots++
+		}
+		if l := st.LastIndex - st.SnapIndex; l > iv.maxLogLen {
+			iv.maxLogLen = l
+		}
 		iv.checkMonotonic(id, n, v, st)
 		v.n, v.st = n, st
 		if st.Term > iv.maxTerm {
@@ -154,7 +167,7 @@ func (iv *invariants) checkLeader(id raft.ID, n *node.Node, st raft.Status) {
 // drops and the entry at its old last index never changes.
 func (iv *invariants) checkAppendOnly(id raft.ID, n *node.Node, st raft.Status) {
 	lv := &iv.leaders[id]
-	if lv.n == n && lv.term == st.Term {
+	if lv.n == n && lv.term == st.Term && lv.last > st.SnapIndex {
 		e, ok := n.Entry(lv.last)
 		if lv.last > 0 && (st.LastIndex < lv.last || !ok || e.Term != lv.lastTerm) {
 			iv.fail(fmt.Sprintf("INV-2: leader %d of term %d changed its log at or before index %d", id, st.Term, lv.last))
@@ -169,9 +182,10 @@ func (iv *invariants) checkAppendOnly(id raft.ID, n *node.Node, st raft.Status) 
 // the cluster was below the leader's term when the entry was first applied;
 // newer entries are skipped, which keeps the check from ever firing wrongly.
 func (iv *invariants) checkLeaderCompleteness(id raft.ID, n *node.Node, term uint64) {
+	snap := n.Status().SnapIndex
 	for i, c := range iv.canon {
-		if iv.canonTerm[i] >= term {
-			continue
+		if iv.canonTerm[i] >= term || uint64(i+1) <= snap {
+			continue // newer, or inside its snapshot (INV-11 covers those)
 		}
 		e, ok := n.Entry(uint64(i + 1))
 		if !ok || e.Term != c.Term || string(e.Data) != string(c.Data) {
@@ -206,9 +220,11 @@ func (iv *invariants) checkLogMatching() {
 // logsMatch finds the highest index where both logs hold the same term and
 // checks that everything up to it is identical.
 func logsMatch(a, b *node.Node) string {
-	last := min(a.Status().LastIndex, b.Status().LastIndex)
+	sa, sb := a.Status(), b.Status()
+	last := min(sa.LastIndex, sb.LastIndex)
+	lo := max(sa.SnapIndex, sb.SnapIndex) // below this one of them has compacted
 	anchor := uint64(0)
-	for i := last; i > 0; i-- {
+	for i := last; i > lo; i-- {
 		ea, _ := a.Entry(i)
 		eb, _ := b.Entry(i)
 		if ea.Term == eb.Term {
@@ -216,7 +232,7 @@ func logsMatch(a, b *node.Node) string {
 			break
 		}
 	}
-	for i := uint64(1); i <= anchor; i++ {
+	for i := lo + 1; i <= anchor; i++ {
 		ea, _ := a.Entry(i)
 		eb, _ := b.Entry(i)
 		if ea.Term != eb.Term || string(ea.Data) != string(eb.Data) {
@@ -281,6 +297,10 @@ func (iv *invariants) Applied(id raft.ID, e raft.Entry, r kv.Result) {
 	case i == len(iv.canon)+1:
 		iv.canon = append(iv.canon, e)
 		iv.canonTerm = append(iv.canonTerm, iv.maxTerm)
+		if e.Type == raft.EntryNormal {
+			iv.shadow.Apply(e.Index, e.Data)
+		}
+		iv.shadowHash = append(iv.shadowHash, iv.shadow.Hash())
 		if k := iv.run.kv; k != nil {
 			if msg := k.onCanonicalApply(e, r); msg != "" {
 				iv.fail(msg)
@@ -288,6 +308,26 @@ func (iv *invariants) Applied(id raft.ID, e raft.Entry, r kv.Result) {
 		}
 	default:
 		iv.fail(fmt.Sprintf("INV-5: node %d applied index %d before anyone applied %d", id, i, len(iv.canon)+1))
+	}
+}
+
+// Restored is called when a node's state machine is replaced by a snapshot
+// (node.Observer). INV-11: that state must equal the state from replaying
+// the canonical log up to the snapshot's index.
+func (iv *invariants) Restored(id raft.ID, index uint64, hash uint64, installed bool) {
+	iv.restores++
+	if installed {
+		iv.installs++
+	}
+	if iv.violation != "" || index == 0 {
+		return
+	}
+	if int(index) > len(iv.shadowHash) {
+		iv.fail(fmt.Sprintf("INV-11: node %d restored a snapshot at %d, beyond anything applied (%d)", id, index, len(iv.shadowHash)))
+		return
+	}
+	if want := iv.shadowHash[index-1]; hash != want {
+		iv.fail(fmt.Sprintf("INV-11: node %d restored a snapshot at %d whose state differs from replaying the log", id, index))
 	}
 }
 
@@ -349,6 +389,9 @@ func (iv *invariants) checkConvergence() {
 		}
 		st := n.Status()
 		for i, c := range iv.canon {
+			if uint64(i+1) <= st.SnapIndex {
+				continue // compacted into its snapshot, checked by INV-11
+			}
 			e, ok := n.Entry(uint64(i + 1))
 			if !ok || e.Term != c.Term || string(e.Data) != string(c.Data) {
 				iv.fail(fmt.Sprintf("INV-7: node %d is missing applied entry %d (term %d) at the end", id, i+1, c.Term))

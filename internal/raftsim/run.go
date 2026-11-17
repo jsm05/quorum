@@ -7,6 +7,7 @@
 package raftsim
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -76,7 +77,42 @@ func DefaultConfig() Config {
 		Keys:           5,
 		Client:         DefaultClientConfig,
 		CheckTimeout:   60 * time.Second,
+		Node:           node.Config{SnapshotThreshold: 500, TrailingEntries: 50},
 	}
+}
+
+// SnapshotHeavy sets the tiny thresholds of the snapshot-heavy profile
+// (TEST_SPEC section 3): snapshots every 50 entries with 10 trailing, 256
+// byte chunks and 4 KiB WAL segments, so snapshots, InstallSnapshot and WAL
+// rotation happen all the time.
+func SnapshotHeavy(cfg *Config) {
+	cfg.Profile = sim.Profiles["snapshot-heavy"]
+	cfg.Node.SnapshotThreshold = 50
+	cfg.Node.TrailingEntries = 10
+	cfg.Node.SnapshotChunk = 256
+	cfg.Node.WAL.SegmentSize = 4096
+}
+
+// HeadlineConfig is the run for seed s in the headline profile (EVAL 2.2):
+// s mod 10 picks the fault profile (0-6 mixed, 7 crash-heavy, 8
+// partition-heavy, 9 snapshot-heavy); (s div 10) mod 5 picks the cluster
+// size (0-2: 3 nodes, 3-4: 5 nodes).
+func HeadlineConfig(s uint64) Config {
+	cfg := KVConfig()
+	cfg.Seed = s
+	switch s % 10 {
+	case 7:
+		cfg.Profile = sim.Profiles["crash-heavy"]
+	case 8:
+		cfg.Profile = sim.Profiles["partition-heavy"]
+	case 9:
+		SnapshotHeavy(&cfg)
+	}
+	cfg.Servers = 3
+	if (s/10)%5 >= 3 {
+		cfg.Servers = 5
+	}
+	return cfg
 }
 
 // KVConfig is the M5 run: profile mixed, 8 clients on 5 keys.
@@ -109,6 +145,10 @@ type Result struct {
 	CondFailed    int            `json:"cond_failed,omitempty"`
 	Sessions      int            `json:"sessions,omitempty"`
 	CheckMS       int64          `json:"check_ms,omitempty"`
+	Snapshots     int            `json:"snapshots"`
+	Restores      int            `json:"restores"`
+	Installs      int            `json:"installs"`
+	MaxLogLen     uint64         `json:"max_log_len"`
 	Faults        map[string]int `json:"faults"`
 	LostDir       int            `json:"lost_dir_entries"`
 	LostBytes     int            `json:"lost_bytes"`
@@ -262,6 +302,10 @@ func (r *Run) result(nem *sim.Nemesis, end time.Duration) Result {
 		MaxTerm:       r.inv.maxTerm,
 		FirstLeaderMS: -1,
 		Committed:     len(r.inv.canon),
+		Snapshots:     r.inv.snapshots,
+		Restores:      r.inv.restores,
+		Installs:      r.inv.installs,
+		MaxLogLen:     r.inv.maxLogLen,
 		Faults:        map[string]int{},
 		LostDir:       nem.LostDirEntries,
 		LostBytes:     nem.LostBytes,
@@ -340,6 +384,10 @@ func (p *proc) Start(env sim.Env) {
 	cfg.ID = p.id
 	cfg.Peers = slices.Clone(p.run.ids)
 	n, err := node.Start(cfg, &simEnv{Env: env, p: p}, p.run.inv)
+	if errors.Is(err, node.ErrLogGap) || errors.Is(err, node.ErrBadSnapshot) {
+		p.run.inv.fail(fmt.Sprintf("INV-12: node %d cannot start: %v", p.id, err))
+		return
+	}
 	if err != nil {
 		env.Logf("start failed: %v", err) // e.g. the disk crashed again during start
 		return
