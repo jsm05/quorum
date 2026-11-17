@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
+
+	"github.com/jsm05/quorum/internal/bugs"
 )
 
 // Config sets up one Raft node.
@@ -19,14 +22,27 @@ type Config struct {
 	MaxInflight      int // entries sent but not yet acknowledged, per follower [4096]
 }
 
-// progress is the leader's view of one follower (M4).
+// progress is the leader's view of one follower.
+//
+// A follower starts in probe: the leader sends one AppendEntries at a time
+// and backs off on each rejection until it finds where their logs agree.
+// After the first success it moves to replicate: the leader streams entries
+// without waiting, up to MaxInflight entries ahead of what was acknowledged.
 type progress struct {
-	match uint64 // highest index known to be on the follower
-	next  uint64 // next index to send
+	match      uint64 // highest index known to be on the follower
+	next       uint64 // next index to send
+	state      progressState
+	probeSent  bool   // probe: a message is out, wait for the reply or a heartbeat
+	stallMatch uint64 // replicate: match at the last heartbeat, to spot lost messages
+	sentCommit uint64 // highest commit index this follower has been told it can use
 }
 
-func (r *Raft) resetProgress()    { panic("not implemented: M4") }
-func (r *Raft) maybeCommit() bool { panic("not implemented: M4") }
+type progressState uint8
+
+const (
+	probe progressState = iota
+	replicate
+)
 
 // ErrNotLeader is returned by Propose on a node that is not the leader.
 var ErrNotLeader = errors.New("raft: not the leader")
@@ -51,8 +67,11 @@ type Raft struct {
 	applied uint64
 	stabled uint64 // entries up to here are durable on this node
 
-	votes map[ID]bool // pre-vote or vote replies in the current campaign
-	prs   map[ID]*progress
+	votes map[ID]bool      // pre-vote or vote replies in the current campaign
+	prs   map[ID]*progress // leader only
+
+	maxEntries  int
+	maxInflight int
 
 	electionTicks     int
 	heartbeatTicks    int
@@ -81,6 +100,14 @@ func New(cfg Config, hs HardState, entries []Entry) *Raft {
 		electionTicks:  cfg.ElectionTicks,
 		heartbeatTicks: cfg.HeartbeatTicks,
 		lead:           None,
+		maxEntries:     cfg.MaxEntriesPerMsg,
+		maxInflight:    cfg.MaxInflight,
+	}
+	if r.maxEntries <= 0 {
+		r.maxEntries = 256
+	}
+	if r.maxInflight <= 0 {
+		r.maxInflight = 4096
 	}
 	r.stabled = r.log.lastIndex()
 	r.commit = min(hs.Commit, r.stabled)
@@ -147,7 +174,29 @@ func (r *Raft) becomeLeader() {
 	r.role = Leader
 	r.lead = r.id
 	r.resetTimers()
-	r.bcastHeartbeat()
+	r.resetProgress()
+	// Paper section 8: a new leader commits a no-op in its own term. Until
+	// it does, it cannot tell which earlier entries are committed (Figure
+	// 8), and it must not serve reads.
+	r.appendLocal(Entry{Type: EntryNoOp})
+	r.bcastAppend()
+}
+
+func (r *Raft) resetProgress() {
+	r.prs = map[ID]*progress{}
+	for _, p := range r.peers {
+		r.prs[p] = &progress{next: r.log.lastIndex() + 1}
+	}
+}
+
+// appendLocal adds entries to the leader's own log in the current term.
+// They count towards a quorum only once durable (see maybeCommit).
+func (r *Raft) appendLocal(es ...Entry) {
+	for _, e := range es {
+		e.Index = r.log.lastIndex() + 1
+		e.Term = r.term
+		r.log.append(e)
+	}
 }
 
 // ---- Time ----
@@ -158,7 +207,7 @@ func (r *Raft) Tick() {
 		r.heartbeatElapsed++
 		if r.heartbeatElapsed >= r.heartbeatTicks {
 			r.heartbeatElapsed = 0
-			r.bcastHeartbeat()
+			r.heartbeat()
 		}
 		return
 	}
@@ -308,7 +357,8 @@ func (r *Raft) handleVoteRequest(m Message) {
 	canVote := r.vote == m.From || // repeat of a vote we already gave
 		(r.vote == None && r.lead == None) || // free to vote in this term
 		(m.Type == MsgPreVote && m.Term > r.term) // pre-vote for a later term
-	if canVote && r.log.isUpToDate(m.Index, m.LogTerm) {
+	upToDate := r.log.isUpToDate(m.Index, m.LogTerm) || bugs.On(bugs.B07) // B07: skip the check
+	if canVote && upToDate {
 		r.send(Message{Type: respType, To: m.From, Term: m.Term})
 		if m.Type == MsgVote {
 			r.vote = m.From
@@ -319,29 +369,221 @@ func (r *Raft) handleVoteRequest(m Message) {
 	r.send(Message{Type: respType, To: m.From, Reject: true})
 }
 
-// bcastHeartbeat sends an empty AppendEntries to every follower.
-func (r *Raft) bcastHeartbeat() {
+// ---- Replication: leader side ----
+
+// bcastAppend sends whatever each follower is missing.
+func (r *Raft) bcastAppend() {
 	for _, p := range r.peers {
 		if p != r.id {
-			r.send(Message{Type: MsgApp, To: p, Index: r.log.lastIndex(), LogTerm: r.log.lastTerm(), Commit: r.commit})
+			r.sendAppends(p)
 		}
 	}
 }
 
-// handleAppend handles AppendEntries from the current leader. M3 only sees
-// heartbeats; log replication arrives in M4.
-func (r *Raft) handleAppend(m Message) {
-	r.send(Message{Type: MsgAppResp, To: m.From, Index: m.Index})
+// sendAppends sends AppendEntries to one follower, as its state allows.
+func (r *Raft) sendAppends(to ID) {
+	pr := r.prs[to]
+	switch pr.state {
+	case probe:
+		if !pr.probeSent {
+			r.sendAppend(to, pr)
+			pr.probeSent = true
+		}
+	case replicate:
+		for pr.next <= r.log.lastIndex() && pr.next-pr.match-1 < uint64(r.maxInflight) {
+			r.sendAppend(to, pr)
+		}
+	}
 }
 
-func (r *Raft) handleAppendResponse(m Message) {}
+// sendAppend sends one AppendEntries starting at pr.next.
+func (r *Raft) sendAppend(to ID, pr *progress) {
+	prev := pr.next - 1
+	hi := min(r.log.lastIndex()+1, pr.next+uint64(r.maxEntries))
+	r.send(Message{
+		Type: MsgApp, To: to, Index: prev, LogTerm: r.log.term(prev),
+		// A copy: the message may sit in the network while our log changes.
+		Entries: clone(r.log.slice(pr.next, hi)),
+		Commit:  r.commit,
+	})
+	pr.sentCommit = max(pr.sentCommit, min(r.commit, hi-1))
+	if pr.state == replicate {
+		pr.next = hi // optimistic: assume it arrives
+	}
+}
+
+// sendCommit sends an empty AppendEntries anchored at what the follower is
+// known to have, carrying the leader's commit index. It doubles as the
+// heartbeat.
+func (r *Raft) sendCommit(to ID, pr *progress) {
+	r.send(Message{Type: MsgApp, To: to, Index: pr.match, LogTerm: r.log.term(pr.match), Commit: r.commit})
+	// The follower can only use the commit index up to the anchor.
+	pr.sentCommit = max(pr.sentCommit, min(r.commit, pr.match))
+}
+
+// heartbeat runs every HeartbeatTicks on the leader.
+func (r *Raft) heartbeat() {
+	for _, p := range r.peers {
+		if p == r.id {
+			continue
+		}
+		pr := r.prs[p]
+		if pr.state == replicate {
+			// No progress since the last heartbeat with messages still out:
+			// assume they were lost and resend from the last known match.
+			if pr.match == pr.stallMatch && pr.next > pr.match+1 {
+				pr.next = pr.match + 1
+			}
+			pr.stallMatch = pr.match
+			r.sendCommit(p, pr)
+		} else {
+			pr.probeSent = false // allow another probe
+		}
+		r.sendAppends(p)
+	}
+}
+
+func (r *Raft) handleAppendResponse(m Message) {
+	pr := r.prs[m.From]
+	if pr == nil {
+		return
+	}
+	if m.Reject {
+		if m.Index <= pr.match {
+			return // stale: we already know they have more than this
+		}
+		// Thesis 5.3: jump back a whole term at a time, not one entry.
+		next := m.RejectHint
+		if m.LogTerm > 0 {
+			if idx := r.log.lastIndexOfTerm(m.LogTerm); idx > 0 {
+				next = idx + 1
+			}
+		}
+		pr.next = max(min(next, m.Index), pr.match+1)
+		pr.state = probe
+		pr.probeSent = false
+		r.sendAppends(m.From)
+		return
+	}
+	if m.Index > pr.match {
+		pr.match = m.Index
+		if !r.maybeCommit() && min(r.commit, pr.match) > pr.sentCommit {
+			// This follower just caught up past a commit index it has not
+			// been able to use yet: tell it now.
+			r.sendCommit(m.From, pr)
+		}
+	}
+	pr.next = max(pr.next, m.Index+1)
+	if pr.state == probe {
+		pr.state = replicate
+		pr.probeSent = false
+	}
+	r.sendAppends(m.From)
+}
+
+// maybeCommit advances the commit index to the highest index on a majority,
+// if that entry is from the current term (paper section 5.4.2: an entry from
+// an earlier term is never committed by counting replicas; Figure 8 shows
+// why).
+func (r *Raft) maybeCommit() bool {
+	matches := make([]uint64, 0, len(r.peers))
+	for _, p := range r.peers {
+		if p == r.id {
+			matches = append(matches, r.stabled) // INV-8: only what is durable here
+		} else {
+			matches = append(matches, r.prs[p].match)
+		}
+	}
+	slices.Sort(matches)
+	slices.Reverse(matches)
+	n := matches[r.quorum()-1]
+	if n <= r.commit {
+		return false
+	}
+	if r.log.term(n) != r.term && !bugs.On(bugs.B04) { // B04: commit by counting alone
+		return false
+	}
+	r.commit = n
+	for _, p := range r.peers {
+		if p != r.id {
+			r.sendCommit(p, r.prs[p]) // tell followers now rather than at the next heartbeat
+		}
+	}
+	return true
+}
 
 // Propose appends a client command. Only the leader accepts it.
 func (r *Raft) Propose(data []byte) error {
 	if r.role != Leader {
 		return ErrNotLeader
 	}
-	return errors.New("raft: replication arrives in M4")
+	r.appendLocal(Entry{Type: EntryNormal, Data: slices.Clone(data)})
+	r.bcastAppend()
+	return nil
+}
+
+// ---- Replication: follower side ----
+
+// handleAppend handles AppendEntries from the current leader (paper
+// Figure 2, AppendEntries receiver rules).
+func (r *Raft) handleAppend(m Message) {
+	if m.Index < r.commit {
+		// Everything up to our commit index already matches the leader.
+		r.send(Message{Type: MsgAppResp, To: m.From, Index: r.commit})
+		return
+	}
+	if m.Index > r.log.lastIndex() || r.log.term(m.Index) != m.LogTerm {
+		// Our logs differ at m.Index. Tell the leader where our log
+		// conflicts, so it can skip back a whole term.
+		hint, hintTerm := r.log.lastIndex()+1, uint64(0)
+		if m.Index <= r.log.lastIndex() {
+			hintTerm = r.log.term(m.Index)
+			hint = max(r.log.firstIndexOfRun(m.Index), r.commit+1)
+		}
+		r.send(Message{Type: MsgAppResp, To: m.From, Reject: true, Index: m.Index, RejectHint: hint, LogTerm: hintTerm})
+		return
+	}
+	r.appendEntries(m.Entries)
+	lastNew := m.Index + uint64(len(m.Entries))
+	// Only trust the leader's commit index up to what we have just checked
+	// matches its log.
+	if c := min(m.Commit, lastNew); c > r.commit {
+		r.commit = c
+	}
+	r.send(Message{Type: MsgAppResp, To: m.From, Index: lastNew})
+}
+
+// appendEntries adds entries from the leader, skipping the ones we already
+// have and cutting our log at the first conflict.
+func (r *Raft) appendEntries(ents []Entry) {
+	for i, e := range ents {
+		if e.Index <= r.log.lastIndex() && r.log.term(e.Index) == e.Term {
+			continue // already have it (a duplicate or late message)
+		}
+		if e.Index <= r.log.lastIndex() {
+			if e.Index <= r.commit {
+				panic(fmt.Sprintf("raft: invariant broken: node %d would truncate committed entry %d (commit %d)", r.id, e.Index, r.commit))
+			}
+			if r.role == Leader {
+				panic(fmt.Sprintf("INV-2: leader %d would overwrite its own entry %d", r.id, e.Index))
+			}
+			r.stabled = min(r.stabled, e.Index-1)
+			if bugs.On(bugs.B08) {
+				// B08: overwrite the conflicting entries but keep any tail.
+				for _, ne := range ents[i:] {
+					if ne.Index <= r.log.lastIndex() {
+						r.log.entries[ne.Index] = ne
+					} else {
+						r.log.append(ne)
+					}
+				}
+				return
+			}
+			r.log.truncate(e.Index)
+		}
+		r.log.append(ents[i:]...)
+		return
+	}
 }
 
 // ---- Ready and Advance ----
@@ -381,6 +623,9 @@ func (r *Raft) Advance(rd Ready) {
 	}
 	if n := len(rd.CommittedEntries); n > 0 {
 		r.applied = rd.CommittedEntries[n-1].Index
+	}
+	if r.role == Leader {
+		r.maybeCommit() // our own entries just became durable and count now
 	}
 }
 

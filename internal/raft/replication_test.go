@@ -56,10 +56,12 @@ func TestFigure7(t *testing.T) {
 //	(a) S1 led term 2 and put index 2 (term 2) on S1 and S2.
 //	(b) S5 led term 3 with votes from S3, S4, S5 and wrote index 2 (term 3)
 //	    on itself only.
-//	(c) S5 is down. S1 wins term 4 and copies index 2 (term 2) to S3 and S4.
-//	    Index 2 is now on a majority, but it is not from term 4.
-//	(d) S1 crashes before its term-4 entry reaches a majority. S5 comes back,
-//	    wins term 5 and overwrites index 2 with its term-3 entry everywhere.
+//	(c) S5 is down and S1 cannot reach S2. S1 wins term 4 with S3 and S4
+//	    and copies index 2 (term 2) to them. Index 2 is now on a majority
+//	    (S1, S3, S4), but it is not from term 4.
+//	(d) S1 crashes before its term-4 entry reaches a majority. Time passes.
+//	    S5 comes back, wins term 5 with S2, S3 and S4, and overwrites index
+//	    2 with its term-3 entry everywhere.
 //
 // If S1 had committed index 2 at (c), two nodes would apply different
 // commands at index 2.
@@ -69,7 +71,8 @@ func TestFigure8(t *testing.T) {
 	})
 	tn.setState(3, 3, 5)
 	tn.setState(4, 3, 5)
-	tn.isolate(5) // (b) is over: S5 is down
+	tn.isolate(5)              // (b) is over: S5 is down
+	tn.cut[[2]ID{1, 2}] = true // and S1 cannot reach S2
 
 	// (c) S1 campaigns until it leads.
 	for i := 0; i < 20 && tn.nodes[1].Status().Role != Leader; i++ {
@@ -98,6 +101,9 @@ func TestFigure8(t *testing.T) {
 	tn.drain(1) // whatever S1 would apply at this point counts
 	tn.heal()
 	tn.isolate(1)
+	for _, id := range []ID{2, 3, 4} {
+		tn.nodes[id].electionElapsed = tn.nodes[id].electionTicks // time passes: no leader heard from
+	}
 
 	for i := 0; i < 20 && tn.nodes[5].Status().Role != Leader; i++ {
 		tn.campaign(5)

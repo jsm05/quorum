@@ -42,3 +42,36 @@ func (l *raftLog) slice(lo, hi uint64) []Entry {
 func (l *raftLog) isUpToDate(index, term uint64) bool {
 	return term > l.lastTerm() || (term == l.lastTerm() && index >= l.lastIndex())
 }
+
+// truncate drops every entry from index i onwards.
+func (l *raftLog) truncate(i uint64) { l.entries = l.entries[:i] }
+
+// append adds entries at the end. They must follow on from lastIndex.
+func (l *raftLog) append(es ...Entry) {
+	for _, e := range es {
+		if e.Index != l.lastIndex()+1 {
+			panic("raft: appending a non-contiguous entry")
+		}
+		l.entries = append(l.entries, e)
+	}
+}
+
+// lastIndexOfTerm returns the index of the last entry with term t, or 0.
+func (l *raftLog) lastIndexOfTerm(t uint64) uint64 {
+	for i := l.lastIndex(); i > 0; i-- {
+		if l.entries[i].Term == t {
+			return i
+		}
+	}
+	return 0
+}
+
+// firstIndexOfRun returns the first index of the run of same-term entries
+// that contains index i.
+func (l *raftLog) firstIndexOfRun(i uint64) uint64 {
+	t := l.term(i)
+	for i > 1 && l.term(i-1) == t {
+		i--
+	}
+	return i
+}
