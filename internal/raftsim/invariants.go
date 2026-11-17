@@ -18,7 +18,10 @@ type invariants struct {
 	maxSentTerm []uint64            // INV-6: highest own term each node has put in a message
 	views       []view              // INV-6: last status seen, per incarnation
 
-	canon []raft.Entry // INV-5: the first entry any node applied at each index
+	canon     []raft.Entry // INV-5: the first entry any node applied at each index
+	canonTerm []uint64     // highest term in the cluster when each canon entry was first applied
+	leaders   []leaderView // INV-2: each node's log while it leads
+	events    int
 
 	leaderChanges int
 	lastLeadTerm  uint64
@@ -40,6 +43,13 @@ type view struct {
 	st raft.Status
 }
 
+type leaderView struct {
+	n        *node.Node
+	term     uint64
+	last     uint64
+	lastTerm uint64
+}
+
 func newInvariants(r *Run) *invariants {
 	return &invariants{
 		run:         r,
@@ -47,6 +57,7 @@ func newInvariants(r *Run) *invariants {
 		votedFor:    map[voteKey]raft.ID{},
 		maxSentTerm: make([]uint64, r.Cfg.Servers),
 		views:       make([]view, r.Cfg.Servers),
+		leaders:     make([]leaderView, r.Cfg.Servers),
 		firstLeader: -1,
 		liveAt:      -1,
 	}
@@ -79,8 +90,14 @@ func (iv *invariants) afterEvent() {
 			iv.maxTerm = st.Term
 		}
 		if st.Role == raft.Leader {
-			iv.checkLeader(id, st)
+			iv.checkLeader(id, n, st)
+		} else {
+			iv.leaders[id].n = nil
 		}
+	}
+	iv.events++
+	if iv.events%2000 == 0 {
+		iv.checkLogMatching()
 	}
 	iv.checkLiveness()
 }
@@ -106,13 +123,18 @@ func (iv *invariants) checkMonotonic(id raft.ID, n *node.Node, v *view, st raft.
 	}
 }
 
-// INV-1: at most one leader per term.
-func (iv *invariants) checkLeader(id raft.ID, st raft.Status) {
-	if other, ok := iv.leaderOf[st.Term]; ok && other != id {
+// INV-1: at most one leader per term. Also INV-2 and INV-4 for leaders.
+func (iv *invariants) checkLeader(id raft.ID, n *node.Node, st raft.Status) {
+	other, seen := iv.leaderOf[st.Term]
+	if seen && other != id {
 		iv.fail(fmt.Sprintf("INV-1: nodes %d and %d both led term %d", other, id, st.Term))
 		return
 	}
-	iv.leaderOf[st.Term] = id
+	if !seen {
+		iv.leaderOf[st.Term] = id
+		iv.checkLeaderCompleteness(id, n, st.Term)
+	}
+	iv.checkAppendOnly(id, n, st)
 	if st.Term > iv.lastLeadTerm {
 		iv.lastLeadTerm = st.Term
 		iv.leaderChanges++
@@ -124,6 +146,82 @@ func (iv *invariants) checkLeader(id raft.ID, st raft.Status) {
 	if st.SelfMatch > st.Stabled {
 		iv.fail(fmt.Sprintf("INV-8: leader %d counts itself up to %d but only %d is durable", id, st.SelfMatch, st.Stabled))
 	}
+}
+
+// INV-2: while a node leads a term, its log only grows: its length never
+// drops and the entry at its old last index never changes.
+func (iv *invariants) checkAppendOnly(id raft.ID, n *node.Node, st raft.Status) {
+	lv := &iv.leaders[id]
+	if lv.n == n && lv.term == st.Term {
+		e, ok := n.Entry(lv.last)
+		if lv.last > 0 && (st.LastIndex < lv.last || !ok || e.Term != lv.lastTerm) {
+			iv.fail(fmt.Sprintf("INV-2: leader %d of term %d changed its log at or before index %d", id, st.Term, lv.last))
+			return
+		}
+	}
+	*lv = leaderView{n: n, term: st.Term, last: st.LastIndex, lastTerm: st.LastTerm}
+}
+
+// INV-4: a new leader's log holds every entry committed in an earlier term.
+// An entry counts as "committed in an earlier term" if the highest term in
+// the cluster was below the leader's term when the entry was first applied;
+// newer entries are skipped, which keeps the check from ever firing wrongly.
+func (iv *invariants) checkLeaderCompleteness(id raft.ID, n *node.Node, term uint64) {
+	for i, c := range iv.canon {
+		if iv.canonTerm[i] >= term {
+			continue
+		}
+		e, ok := n.Entry(uint64(i + 1))
+		if !ok || e.Term != c.Term || string(e.Data) != string(c.Data) {
+			iv.fail(fmt.Sprintf("INV-4: new leader %d of term %d is missing committed entry %d (term %d)", id, term, i+1, c.Term))
+			return
+		}
+	}
+}
+
+// INV-3: if two logs have an entry with the same index and term, they are
+// identical up to that index. Checked every 2,000 events and at the end.
+func (iv *invariants) checkLogMatching() {
+	r := iv.run
+	for a := 0; a < len(r.ids); a++ {
+		na := r.Node(raft.ID(a))
+		if na == nil {
+			continue
+		}
+		for b := a + 1; b < len(r.ids); b++ {
+			nb := r.Node(raft.ID(b))
+			if nb == nil {
+				continue
+			}
+			if msg := logsMatch(na, nb); msg != "" {
+				iv.fail(fmt.Sprintf("INV-3: nodes %d and %d: %s", a, b, msg))
+				return
+			}
+		}
+	}
+}
+
+// logsMatch finds the highest index where both logs hold the same term and
+// checks that everything up to it is identical.
+func logsMatch(a, b *node.Node) string {
+	last := min(a.Status().LastIndex, b.Status().LastIndex)
+	anchor := uint64(0)
+	for i := last; i > 0; i-- {
+		ea, _ := a.Entry(i)
+		eb, _ := b.Entry(i)
+		if ea.Term == eb.Term {
+			anchor = i
+			break
+		}
+	}
+	for i := uint64(1); i <= anchor; i++ {
+		ea, _ := a.Entry(i)
+		eb, _ := b.Entry(i)
+		if ea.Term != eb.Term || string(ea.Data) != string(eb.Data) {
+			return fmt.Sprintf("both have term %d at index %d but differ at index %d", func() uint64 { e, _ := a.Entry(anchor); return e.Term }(), anchor, i)
+		}
+	}
+	return ""
 }
 
 // onSend sees every message a node sends.
@@ -180,6 +278,7 @@ func (iv *invariants) Applied(id raft.ID, e raft.Entry) {
 		}
 	case i == len(iv.canon)+1:
 		iv.canon = append(iv.canon, e)
+		iv.canonTerm = append(iv.canonTerm, iv.maxTerm)
 	default:
 		iv.fail(fmt.Sprintf("INV-5: node %d applied index %d before anyone applied %d", id, i, len(iv.canon)+1))
 	}
@@ -212,12 +311,55 @@ func (iv *invariants) checkLiveness() {
 
 // finish runs the end-of-run checks.
 func (iv *invariants) finish(r *Run, end time.Duration) {
-	_ = end
+	if iv.violation != "" {
+		return
+	}
+	iv.checkLogMatching()
 	if iv.violation != "" {
 		return
 	}
 	deadline := r.Cfg.FaultTime + r.Cfg.LeaderWithin
 	if iv.liveAt < 0 || iv.liveAt > deadline {
 		iv.stuck = fmt.Sprintf("no stable leader within %s of the final heal", r.Cfg.LeaderWithin)
+		return
+	}
+	if end >= r.Cfg.FaultTime+r.Cfg.ConvergeWithin {
+		iv.checkConvergence()
+	}
+}
+
+// INV-7 and INV-10, after quiesce: every node has every entry anyone
+// applied, and all nodes agree on commit, applied and state.
+func (iv *invariants) checkConvergence() {
+	r := iv.run
+	var ref *node.Node
+	var refSt raft.Status
+	for _, id := range r.ids {
+		n := r.Node(id)
+		if n == nil {
+			iv.stuck = fmt.Sprintf("INV-10: node %d is not running at the end", id)
+			return
+		}
+		st := n.Status()
+		for i, c := range iv.canon {
+			e, ok := n.Entry(uint64(i + 1))
+			if !ok || e.Term != c.Term || string(e.Data) != string(c.Data) {
+				iv.fail(fmt.Sprintf("INV-7: node %d is missing applied entry %d (term %d) at the end", id, i+1, c.Term))
+				return
+			}
+		}
+		if st.Applied != st.Commit {
+			iv.stuck = fmt.Sprintf("INV-10: node %d applied %d of %d committed", id, st.Applied, st.Commit)
+			return
+		}
+		if ref == nil {
+			ref, refSt = n, st
+			continue
+		}
+		if st.Commit != refSt.Commit || n.StateHash() != ref.StateHash() {
+			iv.stuck = fmt.Sprintf("INV-10: node %d (commit %d) and node %d (commit %d) did not converge",
+				id, st.Commit, refSt.ID, refSt.Commit)
+			return
+		}
 	}
 }

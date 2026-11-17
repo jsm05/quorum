@@ -20,10 +20,27 @@ var plantedBugs = []struct {
 	what   string
 	config func(seed uint64) Config
 	budget int
+	// scripted names a unit test that catches the bug when random seeds may
+	// not (TEST_SPEC allows this for B04). Missing it in random seeds is
+	// then reported, not failed.
+	scripted string
 }{
+	{bugs.B04, "leader commits an earlier-term entry by counting replicas", mixedLoad, 3000, "raft.TestFigure8"},
 	{bugs.B05, "vote sent before it is persisted", func(seed uint64) Config {
 		return electionConfig(seed, 3+2*int(seed%2))
-	}, 20000},
+	}, 20000, ""},
+	{bugs.B06, "follower acknowledges entries before persisting them", mixedLoad, 3000, ""},
+	{bugs.B07, "vote granted without the log up-to-date check", mixedLoad, 3000, ""},
+	{bugs.B08, "conflicting log suffix not truncated", mixedLoad, 3000, ""},
+}
+
+// mixedLoad alternates crash-heavy and partition-heavy runs with load.
+func mixedLoad(seed uint64) Config {
+	profile := "crash-heavy"
+	if seed%2 == 0 {
+		profile = "partition-heavy"
+	}
+	return replicationConfig(seed, 3+2*int(seed/2%2), profile)
 }
 
 // TestPlantedBugs turns on one bug at a time and runs seeds until the
@@ -46,6 +63,11 @@ func TestPlantedBugs(t *testing.T) {
 			}
 		}
 		if caughtAt == 0 {
+			if pb.scripted != "" {
+				t.Logf("%s: not caught in %d random seeds; caught by the scripted test %s", pb.id, pb.budget, pb.scripted)
+				rows = append(rows, fmt.Sprintf("| %s | %s | scripted only | | not caught in %d random seeds; `%s` fails with it on |", pb.id, pb.what, pb.budget, pb.scripted))
+				continue
+			}
 			t.Errorf("%s (%s): not caught in %d seeds", pb.id, pb.what, pb.budget)
 			rows = append(rows, fmt.Sprintf("| %s | %s | no | | not caught in %d seeds |", pb.id, pb.what, pb.budget))
 			continue
