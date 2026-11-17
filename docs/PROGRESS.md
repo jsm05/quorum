@@ -10,9 +10,9 @@ Updated at the end of every build session. The next session starts by reading th
 | M2 | Deterministic simulator, CrashFS, nemesis | done | 2026-11-17 | see `results/m2-toy-stores.md` |
 | M3 | WAL and Raft elections | done | 2026-11-17 | see `results/m3-elections.md` |
 | M4 | Raft log replication | done | 2026-11-17 | see `results/m4-replication.md` |
-| M5 | KV state machine, conditional writes, sessions | next | | |
-| M6 | Snapshots, log compaction, ReadIndex, CheckQuorum | not started | | |
-| M7 | LSM 1: memtable, WAL, recovery | not started | | |
+| M5 | KV state machine, conditional writes, sessions | done | 2026-11-17 | see `results/m5-kv.md` |
+| M6 | Snapshots, log compaction, ReadIndex, CheckQuorum | done | 2026-11-17 | Tier A headline: `results/m6-headline.md` |
+| M7 | LSM 1: memtable, WAL, recovery | next | | |
 | M8 | LSM 2: SSTables, bloom filters, flush, manifest | not started | | |
 | M9 | LSM 3: compaction, merging iterator, snapshots | not started | | |
 | M10 | LSM as the Raft state machine | not started | | |
@@ -21,54 +21,44 @@ Updated at the end of every build session. The next session starts by reading th
 | M13 | Benchmarks and three optimisations | not started | | |
 | M14 | Results, write-up, demo | not started | | |
 
-## Current state (end of session 2, 2026-11-17)
+## Current state (end of session 3, 2026-11-17)
 
-**What exists, added this session**
+**Added this session**
 
 | Package | What it does |
 |---|---|
-| `internal/bugs` | Planted-bug switches. `bugs.On(id)` is a constant false unless built with `-tags quorum_bugs`; then `QUORUM_BUGS=B05,...` turns bugs on. |
-| `internal/wal` | Segmented log, CRC32C per record, torn-tail rule, `ErrCorrupt` for older segments, rotation syncs first, `RemoveBefore`. B15 switch. |
-| `internal/raft` | Pure Raft: PreVote, lease check on vote requests (thesis 4.2.3), randomized timeouts, AppendEntries with probe/replicate progress and conflict-term hints, current-term commit rule, no-op on election, per-follower commit propagation, `Ready`/`Advance`. B04, B07, B08 switches. |
-| `internal/node` | Driver: rebuilds Raft from the WAL (later entry record replaces that index and everything after), writes entries then hard state, fsyncs, then sends. `DiskLatency` makes durability a later event. The "state machine" is a running hash of applied entries until M5. B05, B06 switches. |
-| `internal/raftsim` | Runs real nodes in the simulator. Invariants INV-1 to INV-8 and INV-10 (see TEST_SPEC section 2), liveness after the final heal, optional T3.14 persist-order check, load generator, scripts for tests, planted-bug test (tag `quorum_bugs`). |
-| `cmd/lint-core` | Fails if core packages use goroutines, `sync`/`os`/`net`, the wall clock or the global random source. In `make check` and CI. |
-| `cmd/quorum-sim` | New system `raft`, flag `--propose-every`. |
-| `scripts/bugs.sh` | `make bugs`. |
+| `internal/kv` | Items (S, N, BOOL), condition trees evaluated at apply time, update actions, versioned JSON command codec, sessions keyed by registration index with deterministic LRU eviction, `MemSM` with `Snapshot`/`Restore` and a sorted-key state hash. B09, B11 switches; `Preview`/`CondHolds` exist only for B03/B10. |
+| `internal/raft` | Log with a snapshot offset, `Compact`, `SetSnapshot`, chunked InstallSnapshot (resent on heartbeats, out-of-order chunks answered with the wanted offset), `ReadIndex` (waits for the term's no-op, then a majority-acked heartbeat round), CheckQuorum. `Propose` returns (index, term). B12 switch. |
+| `internal/node` | Applies entries through `MemSM`; proposal waiters by index (term mismatch: `ErrProposalLost`); `Read` via ReadIndex; snapshots every `SnapshotThreshold` entries (file: temp, fsync, rename, dir fsync; then WAL rotated into a segment with hard state and tail, older segments removed); installs leader snapshots the same way; restart restores the snapshot then rebuilds the WAL against it (`ErrLogGap` = INV-12). `WAL.Rotate`. |
+| `internal/raftsim` | Session clients (DESIGN 8.6) with backoff, hints and a 10 s deadline; server-side request handling; Porcupine + log witness + INV-9 on every run with clients; INV-11 via a shadow state machine; compaction-aware INV-2/3/4/7; `snapshot-heavy` profile; `HeadlineConfig` (EVAL 2.2); planted bugs B01 to B12. |
+| `cmd/quorum-sim` | System `raft-kv`; profiles `snapshot-heavy` and `headline` for it. |
 
 **Done-when evidence**
 
 | Box | Evidence |
 |---|---|
-| M3: 1,000 election seeds, 0 INV-1/INV-6 violations | 1,000 at 3 nodes and 1,000 at 5 nodes, all Ok (`results/m3-elections.md`) |
-| M3: leader within 5 s of the final heal | Liveness check in every run; 0 Stuck |
-| M3: isolated 30 s, rejoins without changing leader or term | `TestIsolatedFollowerRejoinsQuietly`, 20 seeds |
-| M3: B05 and B15 caught | B05 at seed 38 (INV-6), B15 fails 3 WAL tests (`make bugs`) |
-| M3: WAL fuzz 60 s, 5,000 crash sequences | 3M fuzz runs, no crash; `TestCrashModel` 5,000 sequences |
-| M4: 2,000 crash/partition seeds, 0 violations | 2,000 Ok, 2,321,668 entries committed (`results/m4-replication.md`) |
-| M4: identical committed logs after quiesce | INV-7 and INV-10 at the end of every run, INV-3 every 2,000 events |
-| M4: B04, B06, B07, B08 caught | B06 seed 1, B07 seed 1, B08 seed 2; B04 scripted only (`raft.TestFigure8`), not in 3,000 random seeds (`results/raft-planted-bugs.md`) |
-| M4: 10,000 behind with 5 conflicting terms, under 30 round trips | 10,001 entries in 10 round trips (`TestFarBehindFollowerCatchesUp`) |
-| M4: no committed entry ever truncated | Assertion in `appendEntries`; never fired in any run |
+| M5: 1,000 mixed seeds, 0 violations/unknown/stuck | 1,000 Ok, 1,708,556 ops checked, 13 unknown (`results/m5-kv.md`) |
+| M5: median run at least 500 definite ops | Median 1,721 (M5 run), 1,709 in `TestKVUnderFaults` |
+| M5: B01, B02, B03, B09, B10 caught | B01 seed 14 and B02 seed 4 (Porcupine), B03 and B10 seed 1 (log witness), B09 seed 1 (INV-9) |
+| M5: condition table at least 60 cases, decoder fuzzed 60 s | 64 cases; 3.3M fuzz inputs, no failure |
+| M5: log witness agrees with Porcupine on every seed | Both run on every run with clients; both Ok on all 1,000 M5 seeds and 10,000 headline seeds |
+| M6: 2,000 seeds across the four profiles | 4 x 500, all Ok (`results/m6-profiles.md`) |
+| M6: B11 and B12 caught | B11 seed 1 (INV-11), B12 seed 937 (Porcupine) and `raft.TestReadIndex` |
+| M6: log length bounded | Longest log 552 in 10 virtual minutes, bound 806 (`TestLogStaysBounded`) |
+| M6: InstallSnapshot ends with the leader's state | INV-11 on every install and restart; `TestFollowerCatchesUpFromSnapshot` with lost chunks |
+| M6: reads create no log entries | 1 write + 60 reads commit 3 entries (`TestReadsDoNotGrowTheLog`) |
+| M6: Tier A headline, 10,000 seeds | 9,999 valid runs, 0 violations, 0 inconclusive, 0 stuck; 16,523,419 ops; 313,566 faults (`results/m6-headline.md`) |
 
-**CI:** run after the final push (see the last commit).
+All 12 planted bugs that exist so far are caught by random seeds (`results/raft-planted-bugs.md`), B04 now at seed 1,644 (it was "scripted only" at M4).
 
-## Next session: M5 and M6
+## Next session: M7 and M8 (the LSM)
 
-Start with M5 (KV state machine, conditional writes, sessions), then M6 (snapshots, ReadIndex, CheckQuorum).
-
-Things M5 will need from what exists:
-
-- `node.Node.apply` is a hash today. M5 replaces it with the `StateMachine` interface from DESIGN 8.3 (`MemSM`).
-- `node.Node.Propose` returns only an error. M5 needs proposal waiters keyed by (index, term) so a client gets the result of its own command, and `NotLeader` with a hint.
-- The KV client protocol goes over the simulated network. `internal/sim` has the toy client; M5 needs the session client from DESIGN 8.6, recording into `check.Recorder`, and `internal/sim.Run` must be able to run the Raft-backed store (or `raftsim` must grow clients and Porcupine). Decide which at the start of M5.
-- Reads go through the log in M5 (ReadIndex is M6).
-- Planted bugs B01, B02, B03, B09, B10 need switches.
+M7 to M9 only need `internal/vfs`, `internal/wal` and CrashFS. They do not touch Raft. The LSM must eventually implement the same role `kv.MemSM` plays for the node (DESIGN 8.3 `StateMachine`): apply a batch atomically with the applied index, snapshot as a stream, restore. M10 swaps it in.
 
 ## Known issues
 
-- Ending any partition fault heals all links, even if another partition fault started meanwhile (`nemesis.go`).
-- INV-4 only checks entries first applied while the cluster's highest term was below the new leader's term, so it can never fire wrongly; it may miss a violation involving entries committed in the same term window.
-- INV-3 runs every 2,000 events and at the end, not after every event (cost).
-- B04 is not found by random schedules in 3,000 seeds. Figure 8 needs a very specific interleaving.
-- Raw results are committed as JSON lines (about 2.3 MB so far). If the repo grows too much, compress older ones.
+- One headline run (seed 4562) fell under the 500-operation validity bar (487) and counts as invalid.
+- `make test` with `-race` takes about 100 s on 2 vCPUs, above the 90 s budget; seed counts under `-race` were cut to a thirtieth.
+- T6.8 (scripted stale-leader read) has no dedicated test. Stale reads are covered by Porcupine on every run and by B01/B12 being caught.
+- INV-4 only checks entries first applied while the cluster's highest term was below the new leader's term (cannot fire wrongly, may miss some cases). INV-3 runs every 2,000 events.
+- Ending any partition fault heals all links (`nemesis.go`).
