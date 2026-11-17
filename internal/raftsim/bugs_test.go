@@ -38,6 +38,7 @@ var plantedBugs = []struct {
 	{bugs.B09, "session deduplication disabled", kvRun, 2000, ""},
 	{bugs.B10, "condition evaluated on the leader at propose time", kvRun, 2000, ""},
 	{bugs.B11, "session table left out of snapshots", snapRun, 2000, ""},
+	{bugs.B12, "ReadIndex served before the leader commits in its term", kvRun, 3000, "raft.TestReadIndex"},
 }
 
 // snapRun is the snapshot-heavy run with clients.

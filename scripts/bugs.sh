@@ -20,6 +20,10 @@ expect_test_failure B15 ./internal/wal/ 'TestBadChecksumInLastRecordIsDropped|Te
 # B04 is rarely hit by random schedules; the scripted Raft paper Figure 8
 # test must catch it (TEST_SPEC allows "scripted only" for B04).
 expect_test_failure B04 ./internal/raft/ 'TestFigure8'
+# B12 is also checked by a scripted ReadIndex test, since random seeds need
+# hundreds of runs to hit a stale read from a brand-new leader.
+expect_test_failure B12 ./internal/raft/ 'TestReadIndex'
+expect_test_failure B11 ./internal/kv/ 'TestSnapshotRestore'
 
 out=$(go test -tags quorum_bugs -count=1 -run TestPlantedBugs -v ./internal/raftsim/ 2>&1) || status=1
 echo "$out" | grep -E 'caught|^(ok|FAIL|---)'

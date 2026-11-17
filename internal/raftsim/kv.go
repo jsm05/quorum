@@ -82,6 +82,20 @@ func (p *proc) handleClient(from sim.NodeID, req KVRequest) {
 		}
 		cmd.Cond = nil
 	}
+	if cmd.Kind == kv.CmdGet && !p.run.Cfg.ReadsThroughLog {
+		// ReadIndex: confirm leadership with a majority, no log entry (M6).
+		err := p.n.Read(cmd.Key, func(r kv.Result, err error) {
+			if err != nil {
+				reply(KVReply{Lost: true})
+				return
+			}
+			reply(KVReply{Result: r})
+		})
+		if err != nil {
+			reply(KVReply{NotLeader: true, Hint: st.Lead})
+		}
+		return
+	}
 	data := kv.Encode(cmd)
 	// Planted bug B03: acknowledge a write before it is committed.
 	if bugs.On(bugs.B03) && isWrite {

@@ -48,6 +48,9 @@ type Config struct {
 	Keys         int
 	Client       ClientConfig
 	CheckTimeout time.Duration
+	// ReadsThroughLog sends reads through the log as commands (M5) instead
+	// of serving them with ReadIndex (M6).
+	ReadsThroughLog bool
 	// ClientScript, if set, gives each client a fixed list of operations
 	// instead of the random workload (scripted tests).
 	ClientScript [][]check.Input

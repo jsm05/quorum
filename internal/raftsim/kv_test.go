@@ -226,3 +226,23 @@ func TestDeadlineGivesUnknownAndNewSession(t *testing.T) {
 		t.Fatalf("%d sessions opened, want 2 (the first is dropped after the deadline)", res.Sessions)
 	}
 }
+
+// T6.10: reads add nothing to the log. After one write, 60 reads leave the
+// committed log where it was.
+func TestReadsDoNotGrowTheLog(t *testing.T) {
+	ins := []check.Input{{Kind: check.OpPut, Key: "k0", Value: 3}}
+	for i := 0; i < 60; i++ {
+		ins = append(ins, check.Input{Kind: check.OpGet, Key: "k0"})
+	}
+	res := scripted(ins, nil)
+	if res.Verdict != check.Ok {
+		t.Fatalf("%s: %s", res.Verdict, res.Violation)
+	}
+	if res.Definite != 61 {
+		t.Fatalf("%d definite operations, want 61", res.Definite)
+	}
+	// One no-op, one session registration, one put.
+	if res.Committed > 3 {
+		t.Fatalf("%d entries committed for 1 write and 60 reads, want 3", res.Committed)
+	}
+}

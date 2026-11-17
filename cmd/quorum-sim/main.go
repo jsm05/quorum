@@ -74,8 +74,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 
 	profile, ok := sim.Profiles[o.profile]
-	if !ok {
-		return fmt.Errorf("unknown profile %q (have %s)", o.profile, strings.Join(sim.ProfileNames(), ", "))
+	if !ok && !(o.profile == "headline" && o.system == "raft-kv") {
+		return fmt.Errorf("unknown profile %q (have %s, and headline for raft-kv)", o.profile, strings.Join(sim.ProfileNames(), ", "))
 	}
 	exec, err := newRunner(o, profile)
 	if err != nil {
@@ -120,6 +120,12 @@ func newRunner(o options, profile sim.Profile) (runner, error) {
 			cfg.Seed = seed
 			cfg.Servers = o.nodes
 			cfg.Profile = profile
+			switch o.profile {
+			case "snapshot-heavy":
+				raftsim.SnapshotHeavy(&cfg)
+			case "headline":
+				cfg = raftsim.HeadlineConfig(seed) // profile and size chosen by the seed (EVAL 2.2)
+			}
 			cfg.FaultTime = o.faultTime
 			cfg.QuiesceTime = o.quiesce
 			cfg.ProposeEvery = o.propose

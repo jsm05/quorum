@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/jsm05/quorum/internal/bugs"
@@ -36,6 +37,14 @@ type Observer interface {
 // ErrProposalLost means a different entry was committed at the index a
 // proposal was given (a leader change cut it). The client retries.
 var ErrProposalLost = errors.New("node: proposal lost to a leader change")
+
+// readWaiter is a client waiting for a linearizable read.
+type readWaiter struct {
+	key   string
+	index uint64 // serve once applied reaches this (set when confirmed)
+	ready bool   // a majority confirmed the leader
+	done  func(kv.Result, error)
+}
 
 // waiter is a client waiting for its proposal to be applied.
 type waiter struct {
@@ -101,6 +110,9 @@ type Node struct {
 	sm        *kv.MemSM
 	waiters   map[uint64]waiter // by log index
 	snapIndex uint64            // index of the latest durable snapshot
+	applied   uint64            // last index applied to the state machine
+	reads     map[uint64]*readWaiter
+	readCtx   uint64
 
 	persisting bool           // a Ready is written and waiting for PersistDone
 	dead       bool           // a storage error happened; the node does nothing more
@@ -144,12 +156,15 @@ func Start(cfg Config, env Env, obs Observer) (*Node, error) {
 		sm:        sm,
 		waiters:   map[uint64]waiter{},
 		snapIndex: meta.Index,
+		applied:   meta.Index,
+		reads:     map[uint64]*readWaiter{},
 		raft: raft.New(raft.Config{
 			ID:             cfg.ID,
 			Peers:          cfg.Peers,
 			ElectionTicks:  cfg.ElectionTicks,
 			HeartbeatTicks: cfg.HeartbeatTicks,
 			PreVote:        true,
+			CheckQuorum:    true,
 			Rand:           env.Rand(),
 			SnapshotChunk:  cfg.SnapshotChunk,
 		}, hs, meta, entries),
@@ -200,6 +215,55 @@ func (n *Node) Propose(data []byte, done func(kv.Result, error)) error {
 	return nil
 }
 
+// Read serves a linearizable read without writing to the log (ReadIndex).
+// done is called with the item once a majority has confirmed this node
+// still leads and the state machine has caught up, or with ErrProposalLost
+// if the node stops leading first.
+func (n *Node) Read(key string, done func(kv.Result, error)) error {
+	if n.dead {
+		return raft.ErrNotLeader
+	}
+	n.readCtx++
+	ctx := n.readCtx
+	if err := n.raft.ReadIndex(ctx); err != nil {
+		return err
+	}
+	n.reads[ctx] = &readWaiter{key: key, done: done}
+	n.drain()
+	return nil
+}
+
+// serveReads answers confirmed reads the state machine has caught up with,
+// in the order they arrived (sorted, never in map order, so runs replay).
+func (n *Node) serveReads() {
+	for _, ctx := range sortedKeys(n.reads) {
+		w := n.reads[ctx]
+		if w.ready && w.index <= n.applied {
+			delete(n.reads, ctx)
+			it, ok := n.sm.Get(w.key)
+			w.done(kv.Result{Status: kv.StatusOK, Found: ok, Item: it}, nil)
+		}
+	}
+}
+
+// failReads drops pending reads after losing leadership; clients retry.
+func (n *Node) failReads() {
+	for _, ctx := range sortedKeys(n.reads) {
+		w := n.reads[ctx]
+		delete(n.reads, ctx)
+		w.done(kv.Result{}, ErrProposalLost)
+	}
+}
+
+func sortedKeys(m map[uint64]*readWaiter) []uint64 {
+	keys := make([]uint64, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 // drain handles Readys until Raft has none, or one is waiting on the disk.
 func (n *Node) drain() {
 	for !n.dead && !n.persisting && n.raft.HasReady() {
@@ -228,6 +292,9 @@ func (n *Node) drain() {
 			n.die(err)
 			return
 		}
+	}
+	if len(n.reads) > 0 && n.raft.Status().Role != raft.Leader {
+		n.failReads()
 	}
 }
 
@@ -274,6 +341,7 @@ func (n *Node) install(snap raft.Snapshot) error {
 		return err
 	}
 	n.snapIndex = snap.Meta.Index
+	n.applied = snap.Meta.Index
 	n.raft.SetSnapshot(snap)
 	// Proposals at indexes the snapshot covers will never be applied here.
 	for idx, w := range n.waiters {
@@ -348,7 +416,13 @@ func (n *Node) persistDone(rd raft.Ready) {
 	for _, e := range rd.CommittedEntries {
 		n.apply(e)
 	}
+	for _, rs := range rd.ReadStates {
+		if w := n.reads[rs.Ctx]; w != nil {
+			w.index, w.ready = rs.Index, true
+		}
+	}
 	n.raft.Advance(rd)
+	n.serveReads()
 }
 
 // apply runs one committed entry through the state machine and answers
@@ -358,6 +432,7 @@ func (n *Node) apply(e raft.Entry) {
 	if e.Type == raft.EntryNormal {
 		r = n.sm.Apply(e.Index, e.Data)
 	}
+	n.applied = e.Index
 	if n.obs != nil {
 		n.obs.Applied(n.cfg.ID, e, r)
 	}
