@@ -6,7 +6,7 @@ One DynamoDB partition, built from scratch in Go: Raft replication, an LSM stora
 
 ## Results
 
-Measured on commit `TBD (M14)`. Raw output for every number is in [`results/`](results/). Rows in italics are interim results from earlier milestones, each with its own commit in its results file ([M5](results/m5-kv.md), [M6](results/m6-headline.md), [M10](results/m10-headline.md)).
+Measured on commit `TBD (M14)`. Raw output for every number is in [`results/`](results/). Rows in italics are interim results from earlier milestones, each with its own commit in its results file ([M5](results/m5-kv.md), [M6](results/m6-headline.md), [M10](results/m10-headline.md), [M12](results/m12-chaos.md)).
 
 ### Correctness under faults
 
@@ -15,7 +15,8 @@ Measured on commit `TBD (M14)`. Raw output for every number is in [`results/`](r
 | Deterministic simulation, 3 and 5 nodes | TBD (M10) of 10,000 | TBD | TBD | TBD | TBD | TBD |
 | *So far (M10): simulation, full stack on the LSM engine* | *10,000 valid of 10,000* | *16,588,601* | *313,567* | *0* | *0* | *0* |
 | *Earlier (M6): simulation, in-memory state machine (one run under the validity bar)* | *9,999 valid of 10,000* | *16,523,419* | *313,566* | *0* | *0* | *0* |
-| Real processes, `kill -9`, pauses, partitions | TBD (M12) of 100 | TBD | TBD | TBD | TBD | TBD |
+| Real processes, `kill -9`, pauses, partitions | TBD (M14) of 100 | TBD | TBD | TBD | TBD | TBD |
+| *So far (M12): real processes, `kill -9`, pauses, partitions* | *100 of 100* | *2,516,306* | *891* | *0* | *0* | *0* |
 
 **Would the harness notice a bug?** All 15 planted bugs are caught. On the full stack, random simulator seeds catch 13 of them, including a stale read from a deposed leader, a double-applied retry, a condition checked too early, the Raft paper's Figure 8 commit bug and a missing directory fsync in the storage engine. The other two (a resurrected tombstone, a WAL that trusts bad checksums) are caught only by the storage engine's own tests. Full tables: [full stack](results/full-stack-planted-bugs.md), [storage](results/storage-planted-bugs.md).
 

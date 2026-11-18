@@ -16,54 +16,44 @@ Updated at the end of every build session. The next session starts by reading th
 | M8 | LSM 2: SSTables, bloom filters, flush, manifest | done | 2026-11-18 | bloom 0.825% FP, see `results/m8-lsm.md` |
 | M9 | LSM 3: compaction, merging iterator, snapshots | done | 2026-11-18 | write amp 8.73, see `results/m9-lsm.md` |
 | M10 | LSM as the Raft state machine | done | 2026-11-18 | full-stack headline 10,000/10,000 Ok, see `results/m10-headline.md`; 13 of 15 planted bugs caught by full-stack seeds |
-| M11 | Real cluster | next | | |
-| M12 | Process-level chaos | not started | | |
-| M13 | Benchmarks and three optimisations | not started | | |
+| M11 | Real cluster | done | 2026-11-19 | 10,000 ops across a leader kill: Porcupine Ok, see `results/m11-cluster.md` |
+| M12 | Process-level chaos | done | 2026-11-19 | 100 of 100 runs Ok, B01/B03/B09 caught by run 2, see `results/m12-chaos.md` |
+| M13 | Benchmarks and three optimisations | next | | |
 | M14 | Results, write-up, demo | not started | | |
 
-## Current state (end of session 4, 2026-11-18: M7 to M10)
+## Current state (end of session 5, 2026-11-19: M11 and M12)
 
-**Added this session**
+Sessions 1 to 4 built M1 to M10 (see the results files). This session:
 
 | Package | What it does |
 |---|---|
-| `internal/lsm` | Batches (one WAL record each, so atomic across crashes) with a strict decoder; seeded skip-list memtable ordered by (user key asc, seq desc); `DB` with `Open`, `Apply`, `Get`, `NewIterator`, `Flush`, `Close`. SSTables: 4 KiB data blocks, bloom filter block, index block, 40-byte footer with version and magic, CRC32C on every block. Bloom: FNV-1a 64 double hashing, 10 bits/key, 7 probes. Flush to L0 (rotate WAL, write and fsync table and dir, fsync manifest edit, then delete WAL segments). Manifest of version edits in WAL framing; `CURRENT` via temp, fsync, rename, dir fsync. Open replays manifest and WAL tail, flushes it, writes a fresh manifest, switches CURRENT, removes strays. Merging iterator (linear scan). B14 switch. |
-| `internal/wal` | `EncodeRecord`/`DecodeRecord` exported for the manifest; `HeaderSize`. |
-| `internal/lsm` (M9) | Seven levels, leveled compaction (L0 whole into L1 at 4 tables; deeper levels one table at a time, round robin), snapshot stripes for version collection, tombstones dropped only when no deeper level holds the key (B13), reference-counted tables, `MaintenanceStep`, `ErrWriteStall` in manual mode, `CompactAll`, level self-check after every compaction, metrics (write and space amplification, bloom skips, tables per read), `DB.Sync`. |
-| `internal/lsmrun` (M9) | Production shell: mutex plus a background goroutine running `MaintenanceStep`; `Apply` waits while the engine stalls. Not a core package. |
-| `internal/kv` (M10) | Command logic shared as `core` over an item store. `LsmSM`: one engine batch per entry (item, touched sessions, applied index and term), engine without per-batch fsync, `Checkpoint`, sessions cached and rebuilt on open, snapshots from a pinned iterator in MemSM's format, `Restore` into a new engine directory with an `ENGINE` pointer switch. |
-| `internal/node` (M10) | `StateMachine` interface; `memEngine` (MemSM plus the snapshot file) and `LsmSM`. Start reconciles the log with the state machine's applied index; the log is cut only behind a checkpoint. |
-| `internal/raftsim`, `cmd/quorum-sim` (M10) | `FullStack` (LSM under every node, 4 KiB memtables), `--engine lsm`, LSM counters in results, full-stack planted bugs (`QUORUM_ENGINE=lsm`). |
+| `internal/server` | Shell: one event-loop goroutine owns the node; ticks and timers posted with a blocking send, peer messages with a non-blocking one; bounded proposal queue (4,096, full gives 429); group commit through `node.Batch`; HTTP/JSON API; `/status`, `/metrics` (Prometheus text, by hand); graceful `Close` and abrupt `Kill`. Wire codec (hand-written binary, fuzzed) and TCP transport (bounded per-peer queues that drop, reconnect with backoff, frame size limit). Request-path planted bugs B01, B02, B03, B10. |
+| `internal/api` | HTTP types (DynamoDB-style typed values, condition tree) and conversion to `kv`. |
+| `client/` | Sessions, retries with full jitter, leader hints, deadline gives `ErrUnknownOutcome` and discards the session, `ParseCondition`, `Options.Spread`. |
+| `cmd/quorumd`, `cmd/quorumctl` | Node binary; CLI with `status`, `put`, `get`, `update`, `delete`, `--if`. `make cluster`. |
+| `internal/harness` | Runs checker operations through the client (shared by the end-to-end test and chaos). |
+| `internal/chaos`, `cmd/quorum-chaos` | Real processes, one-way TCP fault proxy per peer link, nemesis (SIGKILL, SIGSTOP, isolate, minority partition, one-way loss, delay, reset), convergence check, Porcupine, artifact directories. Nightly CI workflow. |
 
 **Done-when evidence**
 
 | Box | Evidence |
 |---|---|
-| M7: 10,000 random sequences with crashes, 0 differences | `TestCrashModelSync` 10,000 and `TestCrashModelNoSync` 2,000, all pass |
-| M7: sync mode keeps every returned batch; no-sync recovers a prefix | Checked in each crash sequence; `TestCrashDuringApply` (crash at each op of a 50-key batch: all or nothing) |
-| M7: iterator in order under random inserts and deletes | `TestEngineMatchesMap` (100k ops), `state()` checks order on every read |
-| M7: benchmark baseline in `results/` | `results/m7-bench.md`: 4 µs per batch on CrashFS, 158 µs with a real fsync, Get 0.37 µs |
-| M8: 4 KiB memtable model test, 10,000 sequences | 0 differences; 21,881 flushes, 40,000 recoveries |
-| M8: crash at every op of one flush | `TestCrashDuringFlush` (and `TestCrashDuringOpen` for the manifest switch) |
-| M8: bloom, 1M keys | 0 false negatives, 0.825% false positives |
-| M8: any single byte flip gives right data or a checksum error | `TestTableCorruptionIsDetected` |
-| M8: B14 caught | Crash point 22 of 23 in `TestCrashDuringOpen`; seed 1 of the crash model (`results/storage-planted-bugs.md`) |
+| M11: `make cluster` demo, two concurrent debits, one succeeds | Transcript in `results/m11-cluster.md`; `TestConcurrentDebits` (10 rounds) |
+| M11: 10,000 ops, 8 clients, one leader kill, Porcupine Ok | `TestEndToEndLeaderKill`: Ok, 0 unknown |
+| M11: client tests against a fake server | `client_test.go` |
+| M11: `go test -race ./...` green, no goroutine leaks | Race suite green; `TestShutdownLeaksNothing` |
+| M11: wire codec fuzzed 60 s | 2,559,515 inputs |
+| M12: 100 runs, 70/30, 45 s: 0 violations, 0 unknown | 100 of 100 Ok, 2,516,306 operations, 891 faults (`results/m12-chaos.md`) |
+| M12: B01, B03, B09 within 20 runs | Runs 2, 1 and 1 |
+| M12: proxy tested on its own | `TestLinkModes`, `TestLinksAreDirectional` |
+| M12: failing run leaves everything in one directory | `TestFailedRunKeepsArtifacts`; the bug-hunt runs |
+| M12: runs on Linux in CI | `.github/workflows/nightly.yml` |
 
-| M9: crash model with snapshots, 10,000 sequences | 0 differences; 100,469 compactions (`results/m9-lsm.md`) |
-| M9: crash at every op of a compaction | No differences, no leaked files |
-| M9: snapshot under 10,000 writes; no overlap below L1; delete all under 1 MB; read amplification | All pass (2,102 bytes left after deleting 3.5 MB) |
-| M9: B13 caught | `TestNoResurrection`, crash model seed 1 |
-| M10: differential test, 1,000 logs | Identical results, hashes and snapshot bytes (`results/m10-state-machine.md`) |
-| M10: crash test for the snapshot-install pointer switch | `TestCrashDuringRestore` |
-| M10: full-stack headline | 10,000 of 10,000 valid and Ok, 16,588,601 operations, 313,567 faults (`results/m10-headline.md`) |
-| M10: every planted bug on the full stack | 13 of 15 by random seeds; B13 and B15 only by storage tests (`results/full-stack-planted-bugs.md`). **Not fully met.** |
-| M10: median run at most 250 ms | 126 ms |
+The harness found no Quorum bugs in M11 or M12. It found one harness bug (a port collision between campaigns; FAILURE_LOG), and the campaign was rerun from the start.
 
-The harness found no engine bugs in M7 or M8. In M9 a model test caught one real bug before it was committed (an iterator sharing a level slice with compaction; FAILURE_LOG). Two test-code mistakes were fixed on the way (a prefix match in a test log lookup, a wrong byte count for the "exactly fills a block" case).
+## Next session: M13 and M14
 
-## Next session: M11 and M12
-
-M11 is the real cluster: an HTTP shell around the node driver (one goroutine per node loop, handlers handing requests to it), the client library with retries and idempotency keys, `/status` and `/metrics`. `internal/lsmrun` is the pattern for wrapping a single-threaded core. M12 is process-level chaos: real processes, `kill -9`, pauses and partitions, checked by Porcupine. The node can run on either engine; M11 should default to the LSM.
+M13: benchmarks on the reference rig (open question Q1), throughput and p99 at 3 and 5 nodes, failover time, the fsync probe, and three measured optimisations, each followed by the full fault suite. Candidates already noted: dropping the LSM's per-entry Raft-side work (A3), block cache or in-block search, letting writes run during compaction in the shell, chunked snapshot streaming. M14: results, README, demo recording, cost model with verified prices.
 
 ## Known issues
 
@@ -75,6 +65,10 @@ M11 is the real cluster: an HTTP shell around the node driver (one goroutine per
 - The LSM state machine builds InstallSnapshot data in memory from a pinned iterator, like M6 did. Fine at simulator sizes; a chunked stream straight from the iterator is the M11/M13 fix for large states.
 - `Restore` leaves empty engine directories behind (vfs cannot remove a directory). Harmless, and reused.
 - The production shell holds its lock for a whole compaction, so writes wait while one runs.
+- Chaos runs share one machine and one disk; SIGKILL keeps the page cache, so missing-fsync bugs stay a simulator-only check.
+- `quorum-chaos` must run from the repository root (it builds quorumd with `go build`).
+- Writes at the client deadline are always reported as unknown outcomes, even when no attempt ever reached a server.
+- `Pdeathsig` (orphan protection) is Linux-only.
 - Every LSM open writes a new manifest and flushes the recovered WAL into a table, so frequent restarts create small L0 tables (compaction cleans them up).
 - T6.8 (scripted stale-leader read) has no dedicated test. Stale reads are covered by Porcupine on every run and by B01/B12 being caught.
 - INV-4 only checks entries first applied while the cluster's highest term was below the new leader's term (cannot fire wrongly, may miss some cases). INV-3 runs every 2,000 events.
