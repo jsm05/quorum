@@ -1,0 +1,98 @@
+// Command quorum-chaos runs real quorumd processes under faults (M12):
+// every peer link through a TCP fault proxy, a nemesis that SIGKILLs,
+// SIGSTOPs and partitions, a workload through the real client library,
+// and Porcupine on the history.
+//
+//	quorum-chaos --runs 100 --out results/m12-chaos.jsonl
+//	quorum-chaos --runs 20 --bug B01        # a planted bug must be caught
+//
+// Run r uses 5 nodes when r mod 10 is 7, 8 or 9, else 3 (70/30). A failing
+// run keeps its directory under --artifacts.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/jsm05/quorum/internal/chaos"
+)
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "quorum-chaos:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("quorum-chaos", flag.ContinueOnError)
+	runs := fs.Int("runs", 1, "number of runs")
+	first := fs.Int("first", 1, "number of the first run (and its seed)")
+	nodes := fs.Int("nodes", 0, "cluster size for every run (0: the 70/30 mix of 3 and 5)")
+	duration := fs.Duration("duration", 45*time.Second, "workload length per run")
+	quiet := fs.Duration("quiet", 10*time.Second, "fault-free tail of each run")
+	bug := fs.String("bug", "", "planted bug(s) to turn on, e.g. B01 (builds quorumd with the quorum_bugs tag)")
+	stopOnFail := fs.Bool("stop-on-fail", false, "stop at the first failing run (planted-bug hunts)")
+	out := fs.String("out", "", "append one JSON line per run to this file")
+	artifacts := fs.String("artifacts", "out/chaos", "directory for run directories")
+	keep := fs.Bool("keep", false, "keep every run's directory, not just failing ones")
+	bin := fs.String("bin", "", "prebuilt quorumd (default: build one)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *bin == "" {
+		tmp, err := os.MkdirTemp("", "quorum-chaos-bin")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if *bin, err = chaos.Build(tmp, *bug != ""); err != nil {
+			return err
+		}
+	}
+	var jsonOut io.Writer = io.Discard
+	if *out != "" {
+		f, err := os.OpenFile(*out, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		jsonOut = f
+	}
+	counts := map[string]int{}
+	ops, unknown := 0, 0
+	start := time.Now()
+	for r := *first; r < *first+*runs; r++ {
+		n := *nodes
+		if n == 0 {
+			n = 3
+			if r%10 >= 7 {
+				n = 5
+			}
+		}
+		res := chaos.Run(chaos.Config{Bin: *bin, Dir: filepath.Join(*artifacts, fmt.Sprintf("run-%04d", r)), Nodes: n,
+			Seed: uint64(r), Duration: *duration, Quiet: *quiet, Bugs: *bug, Keep: *keep})
+		b, _ := json.Marshal(res)
+		fmt.Fprintln(jsonOut, string(b))
+		counts[res.Verdict]++
+		ops += res.Definite
+		unknown += res.Unknown
+		line := fmt.Sprintf("run %d (%d nodes): %s, %d definite ops, %d unknown, faults %v", r, n, res.Verdict, res.Definite, res.Unknown, res.Faults)
+		if res.Verdict != "Ok" {
+			line += fmt.Sprintf("\n  %s\n  artifacts: %s", res.Violation, res.Artifacts)
+		}
+		fmt.Fprintln(stdout, line)
+		if *stopOnFail && res.Verdict != "Ok" {
+			break
+		}
+	}
+	fmt.Fprintf(stdout, "%d runs in %v: Ok %d, Illegal %d, Unknown %d, Stuck %d; %d definite operations, %d unknown outcomes\n",
+		counts["Ok"]+counts["Illegal"]+counts["Unknown"]+counts["Stuck"], time.Since(start).Round(time.Second),
+		counts["Ok"], counts["Illegal"], counts["Unknown"], counts["Stuck"], ops, unknown)
+	return nil
+}

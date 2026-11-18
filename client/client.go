@@ -78,6 +78,11 @@ type Options struct {
 	BackoffCap     time.Duration // [1s]
 	HTTPClient     *http.Client
 	Seed           uint64 // jitter randomness [time-based]
+
+	// Spread starts every request at a random node instead of the believed
+	// leader (hints are still followed). Slower; the chaos workload uses it
+	// so that requests also reach nodes that wrongly believe they lead.
+	Spread bool
 }
 
 // Client talks to a cluster. Safe for use from many goroutines.
@@ -180,6 +185,11 @@ func (c *Client) do(ctx context.Context, path string, body any) (int, api.Respon
 	ctx, cancel := context.WithTimeout(ctx, c.opts.Deadline)
 	defer cancel()
 	addr := c.target()
+	if c.opts.Spread {
+		c.mu.Lock()
+		addr = c.addrs[c.rng.IntN(len(c.addrs))]
+		c.mu.Unlock()
+	}
 	for retry := 0; ; retry++ {
 		code, resp, err := c.attempt(ctx, addr+path, payload)
 		switch {
