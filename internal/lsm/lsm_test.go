@@ -353,3 +353,16 @@ func BenchmarkGet(b *testing.B) {
 		db.Get(key(i % 10000))
 	}
 }
+
+// The same on the real filesystem, so fsync costs what a disk costs.
+func BenchmarkApplySyncOSFS(b *testing.B) {
+	db, err := Open(vfs.NewOSFS(b.TempDir()), dbDir, Options{})
+	must(b, err)
+	val := bytes.Repeat([]byte("x"), 100)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		batch := &Batch{}
+		batch.Put(key(i%10000), val)
+		must(b, db.Apply(batch))
+	}
+}
