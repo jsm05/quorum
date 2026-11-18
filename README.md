@@ -6,17 +6,18 @@ One DynamoDB partition, built from scratch in Go: Raft replication, an LSM stora
 
 ## Results
 
-Measured on commit `TBD (M14)`. Raw output for every number is in [`results/`](results/). Rows in italics are interim results from earlier milestones, each with its own commit in its results file ([M5](results/m5-kv.md), [M6](results/m6-headline.md)). One run fell under the 500-operation validity bar and is counted as invalid.
+Measured on commit `TBD (M14)`. Raw output for every number is in [`results/`](results/). Rows in italics are interim results from earlier milestones, each with its own commit in its results file ([M5](results/m5-kv.md), [M6](results/m6-headline.md), [M10](results/m10-headline.md)).
 
 ### Correctness under faults
 
 | Tier | Runs | Operations checked | Faults injected | Linearizability violations | Inconclusive | Stuck |
 |---|---|---|---|---|---|---|
 | Deterministic simulation, 3 and 5 nodes | TBD (M10) of 10,000 | TBD | TBD | TBD | TBD | TBD |
-| *So far (M6): simulation, in-memory state machine with snapshots and ReadIndex* | *9,999 valid of 10,000* | *16,523,419* | *313,566* | *0* | *0* | *0* |
+| *So far (M10): simulation, full stack on the LSM engine* | *10,000 valid of 10,000* | *16,588,601* | *313,567* | *0* | *0* | *0* |
+| *Earlier (M6): simulation, in-memory state machine (one run under the validity bar)* | *9,999 valid of 10,000* | *16,523,419* | *313,566* | *0* | *0* | *0* |
 | Real processes, `kill -9`, pauses, partitions | TBD (M12) of 100 | TBD | TBD | TBD | TBD | TBD |
 
-**Would the harness notice a bug?** It catches `TBD (M10)` of 15 planted bugs, including a stale read from a deposed leader, a double-applied retry, a condition checked too early, and the Raft paper's Figure 8 commit bug. Full table: `TBD (M10)`.
+**Would the harness notice a bug?** All 15 planted bugs are caught. On the full stack, random simulator seeds catch 13 of them, including a stale read from a deposed leader, a double-applied retry, a condition checked too early, the Raft paper's Figure 8 commit bug and a missing directory fsync in the storage engine. The other two (a resurrected tombstone, a WAL that trusts bad checksums) are caught only by the storage engine's own tests. Full tables: [full stack](results/full-stack-planted-bugs.md), [storage](results/storage-planted-bugs.md).
 
 ### Performance
 
