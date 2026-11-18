@@ -621,3 +621,32 @@ func TestWriteAmplification(t *testing.T) {
 		t.Fatalf("write amplification %v, want 25.75", wa)
 	}
 }
+
+// The numbers behind "what is my write amplification": 200,000 random
+// overwrites of 20,000 keys with 100-byte values, scaled-down sizes (64 KiB
+// memtable, 256 KiB L1) so several levels fill.
+func TestAmplificationReport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("report only")
+	}
+	db, err := Open(newFS(1), dbDir, Options{MemtableSize: 64 << 10, BaseLevelSize: 256 << 10, TableSize: 64 << 10, NoSync: true})
+	must(t, err)
+	rng := rand.New(rand.NewPCG(12, 12))
+	val := make([]byte, 100)
+	for i := 0; i < 200000; i += 10 {
+		b := &Batch{}
+		for j := 0; j < 10; j++ {
+			b.Put([]byte(fmt.Sprintf("key%05d", rng.IntN(20000))), val)
+		}
+		must(t, db.Apply(b))
+	}
+	m := db.Metrics()
+	sa, err := db.SpaceAmp()
+	must(t, err)
+	t.Logf("write amp %.2f (WAL %.2f, flush %.2f, compaction %.2f); space amp %.2f; %d flushes, %d compactions; files per level %v",
+		m.WriteAmp(), float64(m.WALBytes)/float64(m.UserBytes), float64(m.FlushBytes)/float64(m.UserBytes),
+		float64(m.CompactionBytes)/float64(m.UserBytes), sa, m.Flushes, m.Compactions, m.FilesPerLevel)
+	if m.WriteAmp() > 30 || sa > 3 {
+		t.Fatalf("write amp %.2f or space amp %.2f out of the expected range", m.WriteAmp(), sa)
+	}
+}
