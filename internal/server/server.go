@@ -225,5 +225,21 @@ func (s *Server) Close() error {
 	return s.closeErr
 }
 
+// Kill stops the server abruptly, as close to a crash as one process can
+// get without exiting: open HTTP connections are cut mid-request, the loop
+// stops wherever it is, nothing is drained. Data on disk is whatever was
+// fsynced, which is all the protocol relies on. (Real kill -9 is M12.)
+func (s *Server) Kill() {
+	s.closeOnce.Do(func() {
+		s.http.Close()
+		s.cancel()
+		s.httpWG.Wait()
+		s.loopWG.Wait()
+		s.tr.Close()
+		s.node.Close()
+		s.log.Info("killed")
+	})
+}
+
 // Addr returns the HTTP address the server listens on.
 func (s *Server) Addr() string { return s.ln.Addr().String() }
