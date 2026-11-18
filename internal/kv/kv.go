@@ -284,14 +284,25 @@ func validate(c Command) error {
 }
 
 // ---- State machine ----
+//
+// The command logic (sessions, deduplication, conditions, updates) lives in
+// core and is shared by MemSM (items in a map) and LsmSM (items in the LSM
+// engine). core sees items only through itemStore.
 
-// MemSM is the in-memory state machine. It is not safe for use from
-// several goroutines; the node driver applies entries one at a time.
-type MemSM struct {
-	items       map[string]Item
+// itemStore holds the items. get may return the stored item itself;
+// callers clone before handing it out.
+type itemStore interface {
+	get(key string) (Item, bool)
+	put(key string, it Item)
+	del(key string)
+}
+
+type core struct {
+	items       itemStore
 	sessions    map[uint64]*session
 	maxSessions int
 	applied     uint64
+	touched     []uint64 // sessions changed or evicted by the current Apply (LsmSM persists them)
 }
 
 type session struct {
@@ -300,16 +311,15 @@ type session struct {
 	lastUsed uint64 // log index of the last command in this session
 }
 
-// NewMemSM returns an empty state machine keeping at most maxSessions.
-func NewMemSM(maxSessions int) *MemSM {
+func newCore(items itemStore, maxSessions int) core {
 	if maxSessions <= 0 {
 		maxSessions = DefaultMaxSessions
 	}
-	return &MemSM{items: map[string]Item{}, sessions: map[uint64]*session{}, maxSessions: maxSessions}
+	return core{items: items, sessions: map[uint64]*session{}, maxSessions: maxSessions}
 }
 
-// Apply applies the command at a log index and returns its result.
-func (m *MemSM) Apply(index uint64, data []byte) Result {
+// apply applies the command at a log index and returns its result.
+func (m *core) apply(index uint64, data []byte) Result {
 	m.applied = index
 	c, err := Decode(data)
 	if err != nil {
@@ -328,6 +338,7 @@ func (m *MemSM) Apply(index uint64, data []byte) Result {
 			return Result{Status: StatusSessionExpired}
 		}
 		sess.lastUsed = index
+		m.touched = append(m.touched, c.Session)
 		if !bugs.On(bugs.B09) { // B09: no deduplication
 			switch {
 			case c.Seq == sess.lastSeq:
@@ -353,8 +364,9 @@ func (m *MemSM) Apply(index uint64, data []byte) Result {
 
 // register opens a session whose id is the log index, then evicts the least
 // recently used session if over the limit. Both are deterministic.
-func (m *MemSM) register(index uint64) Result {
+func (m *core) register(index uint64) Result {
 	m.sessions[index] = &session{lastUsed: index}
+	m.touched = append(m.touched, index)
 	if len(m.sessions) > m.maxSessions {
 		var victim uint64
 		var oldest uint64 = math.MaxUint64
@@ -364,16 +376,17 @@ func (m *MemSM) register(index uint64) Result {
 			}
 		}
 		delete(m.sessions, victim)
+		m.touched = append(m.touched, victim)
 	}
 	return Result{Status: StatusOK, Session: index, Fresh: true}
 }
 
 // execute runs a validated, deduplicated command against the items.
-func (m *MemSM) execute(c Command) Result {
+func (m *core) execute(c Command) Result {
 	if err := validate(c); err != nil {
 		return Result{Status: StatusInvalid, Err: err.Error()}
 	}
-	cur, exists := m.items[c.Key]
+	cur, exists := m.items.get(c.Key)
 	if c.Kind == CmdGet {
 		return Result{Status: StatusOK, Found: exists, Item: cur.Clone()}
 	}
@@ -392,21 +405,21 @@ func (m *MemSM) execute(c Command) Result {
 		if it == nil {
 			it = Item{}
 		}
-		m.items[c.Key] = it
+		m.items.put(c.Key, it)
 		return Result{Status: StatusOK}
 	case CmdUpdate:
 		next, err := ApplyUpdate(cur, *c.Update)
 		if err != nil {
 			return Result{Status: StatusInvalid, Err: err.Error()}
 		}
-		m.items[c.Key] = next
+		m.items.put(c.Key, next)
 		r := Result{Status: StatusOK}
 		if c.ReturnNew {
 			r.Item = next.Clone()
 		}
 		return r
 	case CmdDelete:
-		delete(m.items, c.Key)
+		m.items.del(c.Key)
 		return Result{Status: StatusOK}
 	}
 	return Result{Status: StatusInvalid, Err: "unreachable"}
@@ -414,51 +427,46 @@ func (m *MemSM) execute(c Command) Result {
 
 // Get reads an item from local state. It says nothing about whether the
 // state is up to date: linearizable reads are the caller's job.
-func (m *MemSM) Get(key string) (Item, bool) {
-	it, ok := m.items[key]
+func (m *core) Get(key string) (Item, bool) {
+	it, ok := m.items.get(key)
 	return it.Clone(), ok
 }
 
 // CondHolds evaluates a condition against local state. Only planted bug
 // B10 uses it: conditions belong at apply time.
-func (m *MemSM) CondHolds(key string, c *Cond) bool {
-	it, ok := m.items[key]
+func (m *core) CondHolds(key string, c *Cond) bool {
+	it, ok := m.items.get(key)
 	v, err := Eval(c, it, ok)
 	return err == nil && v
 }
 
 // Preview computes what a command would return against local state,
 // without applying it. Only planted bug B03 uses it.
-func (m *MemSM) Preview(data []byte) Result {
+func (m *core) Preview(data []byte) Result {
 	c, err := Decode(data)
 	if err != nil {
 		return Result{Status: StatusInvalid, Err: err.Error()}
 	}
 	tmp := NewMemSM(1)
-	if it, ok := m.items[c.Key]; ok {
-		tmp.items[c.Key] = it.Clone()
+	if it, ok := m.items.get(c.Key); ok {
+		tmp.store.m[c.Key] = it.Clone()
 	}
 	return tmp.execute(c)
 }
 
 // Applied returns the last index applied.
-func (m *MemSM) Applied() uint64 { return m.applied }
+func (m *core) Applied() uint64 { return m.applied }
 
 // Sessions returns the number of live sessions.
-func (m *MemSM) Sessions() int { return len(m.sessions) }
+func (m *core) Sessions() int { return len(m.sessions) }
 
-// Hash returns a deterministic hash of the items and sessions. Two replicas
-// that applied the same log have the same hash.
-func (m *MemSM) Hash() uint64 {
+// hashState hashes items (visited in key order by each) and sessions. Two
+// replicas that applied the same log have the same hash, whatever stores
+// their items.
+func hashState(each func(fn func(key string, it Item)), sessions map[uint64]*session) uint64 {
 	h := fnv.New64a()
-	keys := make([]string, 0, len(m.items))
-	for k := range m.items {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
+	each(func(k string, it Item) {
 		fmt.Fprintf(h, "k%q", k)
-		it := m.items[k]
 		attrs := make([]string, 0, len(it))
 		for a := range it {
 			attrs = append(attrs, a)
@@ -468,16 +476,58 @@ func (m *MemSM) Hash() uint64 {
 			v := it[a]
 			fmt.Fprintf(h, "a%q%d%q%d%t", a, v.Kind, v.S, v.N, v.B)
 		}
-	}
-	ids := make([]uint64, 0, len(m.sessions))
-	for id := range m.sessions {
+	})
+	ids := make([]uint64, 0, len(sessions))
+	for id := range sessions {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		fmt.Fprintf(h, "s%d:%d", id, m.sessions[id].lastSeq)
+		fmt.Fprintf(h, "s%d:%d", id, sessions[id].lastSeq)
 	}
 	return h.Sum64()
+}
+
+// ---- MemSM ----
+
+// MemSM is the in-memory state machine. It is not safe for use from
+// several goroutines; the node driver applies entries one at a time.
+type MemSM struct {
+	core
+	store *mapStore
+}
+
+type mapStore struct{ m map[string]Item }
+
+func (s *mapStore) get(k string) (Item, bool) { it, ok := s.m[k]; return it, ok }
+func (s *mapStore) put(k string, it Item)     { s.m[k] = it }
+func (s *mapStore) del(k string)              { delete(s.m, k) }
+
+// NewMemSM returns an empty state machine keeping at most maxSessions.
+func NewMemSM(maxSessions int) *MemSM {
+	st := &mapStore{m: map[string]Item{}}
+	return &MemSM{core: newCore(st, maxSessions), store: st}
+}
+
+// Apply applies the command at a log index and returns its result.
+func (m *MemSM) Apply(index uint64, data []byte) Result {
+	r := m.apply(index, data)
+	m.touched = m.touched[:0]
+	return r
+}
+
+// Hash returns a deterministic hash of the items and sessions.
+func (m *MemSM) Hash() uint64 {
+	keys := make([]string, 0, len(m.store.m))
+	for k := range m.store.m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return hashState(func(fn func(string, Item)) {
+		for _, k := range keys {
+			fn(k, m.store.m[k])
+		}
+	}, m.sessions)
 }
 
 // ---- Snapshots (M6) ----
@@ -497,19 +547,19 @@ type snapSession struct {
 	Result   Result `json:"result"`
 }
 
-// Snapshot serialises the whole state at the last applied index. The
-// session table is part of it: without it, a retry arriving after a restart
-// from this snapshot would be applied a second time (planted bug B11).
-func (m *MemSM) Snapshot() []byte {
-	f := snapshotFile{Version: 1, Applied: m.applied, MaxSessions: m.maxSessions, Items: m.items}
+// encodeSnapshot serialises a whole state. The session table is part of it:
+// without it, a retry arriving after a restart from this snapshot would be
+// applied a second time (planted bug B11).
+func encodeSnapshot(applied uint64, maxSessions int, items map[string]Item, sessions map[uint64]*session) []byte {
+	f := snapshotFile{Version: 1, Applied: applied, MaxSessions: maxSessions, Items: items}
 	if !bugs.On(bugs.B11) { // B11: leave the sessions out
-		ids := make([]uint64, 0, len(m.sessions))
-		for id := range m.sessions {
+		ids := make([]uint64, 0, len(sessions))
+		for id := range sessions {
 			ids = append(ids, id)
 		}
 		slices.Sort(ids)
 		for _, id := range ids {
-			s := m.sessions[id]
+			s := sessions[id]
 			f.Sessions = append(f.Sessions, snapSession{ID: id, LastSeq: s.lastSeq, LastUsed: s.lastUsed, Result: s.result})
 		}
 	}
@@ -520,24 +570,35 @@ func (m *MemSM) Snapshot() []byte {
 	return b
 }
 
-// Restore replaces the whole state with a snapshot.
-func (m *MemSM) Restore(b []byte) error {
+func decodeSnapshot(b []byte) (snapshotFile, map[uint64]*session, error) {
 	var f snapshotFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return fmt.Errorf("kv: restore: %w", err)
+		return f, nil, fmt.Errorf("kv: restore: %w", err)
 	}
 	if f.Version != 1 {
-		return fmt.Errorf("kv: restore: unknown snapshot version %d", f.Version)
+		return f, nil, fmt.Errorf("kv: restore: unknown snapshot version %d", f.Version)
 	}
-	m.applied = f.Applied
-	m.maxSessions = f.MaxSessions
-	m.items = f.Items
-	if m.items == nil {
-		m.items = map[string]Item{}
+	if f.Items == nil {
+		f.Items = map[string]Item{}
 	}
-	m.sessions = map[uint64]*session{}
+	sessions := map[uint64]*session{}
 	for _, s := range f.Sessions {
-		m.sessions[s.ID] = &session{lastSeq: s.LastSeq, lastUsed: s.LastUsed, result: s.Result}
+		sessions[s.ID] = &session{lastSeq: s.LastSeq, lastUsed: s.LastUsed, result: s.Result}
 	}
+	return f, sessions, nil
+}
+
+// Snapshot serialises the whole state at the last applied index.
+func (m *MemSM) Snapshot() []byte {
+	return encodeSnapshot(m.applied, m.maxSessions, m.store.m, m.sessions)
+}
+
+// Restore replaces the whole state with a snapshot.
+func (m *MemSM) Restore(b []byte) error {
+	f, sessions, err := decodeSnapshot(b)
+	if err != nil {
+		return err
+	}
+	m.applied, m.maxSessions, m.store.m, m.sessions = f.Applied, f.MaxSessions, f.Items, sessions
 	return nil
 }
