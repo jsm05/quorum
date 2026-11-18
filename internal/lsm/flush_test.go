@@ -287,8 +287,15 @@ func TestCrashModelFlushing(t *testing.T) {
 	if testing.Short() {
 		n = 1000
 	}
+	var total crashStats
 	for seed := uint64(1); seed <= uint64(n); seed++ {
-		crashSequenceN(t, seed, Options{MemtableSize: 4096}, 60, 160)
+		st := crashSequenceN(t, seed, Options{MemtableSize: 4096}, 60, 160)
+		total.flushes += st.flushes
+		total.opens += st.opens
+	}
+	t.Logf("%d sequences: %d memtable flushes, %d recoveries (each flushes what the WAL held)", n, total.flushes, total.opens)
+	if total.flushes < n/10 {
+		t.Fatalf("only %d flushes in %d sequences: the 4 KiB limit is barely exercised", total.flushes, n)
 	}
 }
 

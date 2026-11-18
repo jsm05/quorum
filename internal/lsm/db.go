@@ -43,6 +43,8 @@ type DB struct {
 
 	closed bool
 	failed error // a write failed part way; the DB refuses further writes
+
+	flushes int // memtable flushes completed since Open (tests read it)
 }
 
 // tableFile is one live table.
@@ -284,6 +286,7 @@ func (db *DB) flush() error {
 	db.tables = append(db.tables, tf)
 	db.mem = newSkiplist(1)
 	db.logNumber = seg
+	db.flushes++
 	return db.wal.RemoveBefore(seg)
 }
 

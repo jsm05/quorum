@@ -24,6 +24,11 @@ expect_test_failure B04 ./internal/raft/ 'TestFigure8'
 # hundreds of runs to hit a stale read from a brand-new leader.
 expect_test_failure B12 ./internal/raft/ 'TestReadIndex'
 expect_test_failure B11 ./internal/kv/ 'TestSnapshotRestore'
+# B14 shows only when a crash lands after the WAL segments are deleted but
+# before the CURRENT rename reaches disk: the exhaustive Open crash test hits
+# that point, and the random crash model hits it at seed 1.
+expect_test_failure B14 ./internal/lsm/ 'TestCrashDuringOpen'
+expect_test_failure B14 ./internal/lsm/ 'TestCrashModelFlushing'
 
 out=$(go test -tags quorum_bugs -count=1 -run TestPlantedBugs -v ./internal/raftsim/ 2>&1) || status=1
 echo "$out" | grep -E 'caught|^(ok|FAIL|---)'

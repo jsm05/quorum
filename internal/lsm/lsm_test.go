@@ -215,9 +215,13 @@ func crashSequence(t *testing.T, seed uint64, opts Options) {
 	crashSequenceN(t, seed, opts, 15, 30)
 }
 
+// crashStats counts what a crash sequence exercised.
+type crashStats struct{ flushes, opens int }
+
 // crashSequenceN is crashSequence with up to batches batches per round and
 // a crash point within the first window filesystem operations.
-func crashSequenceN(t *testing.T, seed uint64, opts Options, batches, window int) {
+func crashSequenceN(t *testing.T, seed uint64, opts Options, batches, window int) crashStats {
+	var st crashStats
 	rng := rand.New(rand.NewPCG(seed, 3))
 	fs := newFS(seed)
 	var history []map[string]string // history[i] = state after i batches
@@ -242,6 +246,7 @@ func crashSequenceN(t *testing.T, seed uint64, opts Options, batches, window int
 		}
 		history = history[:match+1]
 		durable = match
+		st.opens++
 
 		fs.CrashAfter(rng.IntN(window))
 		for i := 0; i < batches; i++ {
@@ -255,9 +260,11 @@ func crashSequenceN(t *testing.T, seed uint64, opts Options, batches, window int
 				durable = len(history) - 1
 			}
 		}
+		st.flushes += db.flushes
 		fs.Crash()
 		fs.Restart(vfs.RestartOptions{Tear: rng.IntN(2) == 0})
 	}
+	return st
 }
 
 // T7.4: sync mode with crashes, 10,000 sequences.
