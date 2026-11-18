@@ -14,8 +14,8 @@ Updated at the end of every build session. The next session starts by reading th
 | M6 | Snapshots, log compaction, ReadIndex, CheckQuorum | done | 2026-11-17 | Tier A headline: `results/m6-headline.md` |
 | M7 | LSM 1: memtable, WAL, recovery | done | 2026-11-18 | see `results/m7-bench.md` |
 | M8 | LSM 2: SSTables, bloom filters, flush, manifest | done | 2026-11-18 | bloom 0.825% FP, see `results/m8-lsm.md` |
-| M9 | LSM 3: compaction, merging iterator, snapshots | next | | |
-| M10 | LSM as the Raft state machine | not started | | |
+| M9 | LSM 3: compaction, merging iterator, snapshots | done | 2026-11-18 | write amp 8.73, see `results/m9-lsm.md` |
+| M10 | LSM as the Raft state machine | next | | |
 | M11 | Real cluster | not started | | |
 | M12 | Process-level chaos | not started | | |
 | M13 | Benchmarks and three optimisations | not started | | |
