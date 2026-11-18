@@ -505,6 +505,17 @@ func (db *DB) probe(tf *tableFile, key []byte, readSeq uint64) ([]byte, Kind, bo
 	return tf.t.lookup(key, readSeq)
 }
 
+// Sync makes every applied batch durable (for NoSync mode).
+func (db *DB) Sync() error {
+	if err := db.writable(); err != nil {
+		return err
+	}
+	if err := db.wal.Sync(); err != nil {
+		return db.fail("sync", err)
+	}
+	return nil
+}
+
 // LastSeq returns the last sequence number used.
 func (db *DB) LastSeq() uint64 { return db.seq }
 
