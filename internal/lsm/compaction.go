@@ -619,9 +619,11 @@ func (db *DB) runCompaction(c *compaction) error {
 		return fmt.Errorf("lsm: compaction broke the level invariant: %w", err)
 	}
 	var errs []error
-	for tf := range gone {
-		tf.obsolete = true
-		errs = append(errs, db.unref(tf))
+	for _, in := range c.inputs { // in order, not map order: the simulator replays filesystem operations exactly
+		for _, tf := range in {
+			tf.obsolete = true
+			errs = append(errs, db.unref(tf))
+		}
 	}
 	return errors.Join(errs...)
 }

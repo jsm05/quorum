@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -414,8 +415,15 @@ func (s *LsmSM) Restore(term uint64, data []byte) error {
 		}
 		return nil
 	}
-	for k, it := range f.Items { // map order is fine: the engine sorts
-		v, err := json.Marshal(it)
+	// Sorted, not map order: batch boundaries decide when the engine flushes,
+	// and the simulator needs every run of a seed to do the same disk work.
+	keys := make([]string, 0, len(f.Items))
+	for k := range f.Items {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		v, err := json.Marshal(f.Items[k])
 		if err != nil {
 			return fail(err)
 		}
@@ -424,8 +432,13 @@ func (s *LsmSM) Restore(term uint64, data []byte) error {
 			return fail(err)
 		}
 	}
-	for id, sess := range sessions {
-		b.Put(sessionKey(id), encodeSession(id, sess))
+	ids := make([]uint64, 0, len(sessions))
+	for id := range sessions {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		b.Put(sessionKey(id), encodeSession(id, sessions[id]))
 		if err := flush(false); err != nil {
 			return fail(err)
 		}
@@ -452,3 +465,6 @@ func (s *LsmSM) Restore(term uint64, data []byte) error {
 
 // Close closes the engine.
 func (s *LsmSM) Close() error { return s.db.Close() }
+
+// EngineMetrics returns the LSM engine's counters since it was opened.
+func (s *LsmSM) EngineMetrics() lsm.Metrics { return s.db.Metrics() }

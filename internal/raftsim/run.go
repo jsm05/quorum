@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jsm05/quorum/internal/check"
+	"github.com/jsm05/quorum/internal/lsm"
 	"github.com/jsm05/quorum/internal/node"
 	"github.com/jsm05/quorum/internal/raft"
 	"github.com/jsm05/quorum/internal/sim"
@@ -118,6 +119,14 @@ func HeadlineConfig(s uint64) Config {
 	return cfg
 }
 
+// FullStack puts the LSM engine under every node (M10), with tiny sizes so
+// that flushes, compactions and level changes happen all the time: 4 KiB
+// memtables, L0 compaction at 2 tables, 2 KiB L1, 2 KiB output tables.
+func FullStack(cfg *Config) {
+	cfg.Node.Engine = node.EngineLSM
+	cfg.Node.LSM = lsm.Options{MemtableSize: 4096, L0CompactionTrigger: 2, BaseLevelSize: 2048, TableSize: 2048}
+}
+
 // KVConfig is the M5 run: profile mixed, 8 clients on 5 keys.
 func KVConfig() Config {
 	cfg := DefaultConfig()
@@ -128,39 +137,44 @@ func KVConfig() Config {
 
 // Result is the outcome of one run, written as one JSON line.
 type Result struct {
-	Seed          uint64         `json:"seed"`
-	System        string         `json:"system"`
-	Profile       string         `json:"profile"`
-	Nodes         int            `json:"nodes"`
-	Verdict       check.Verdict  `json:"verdict"`
-	Violation     string         `json:"violation,omitempty"`
-	Healed        bool           `json:"healed"`
-	LeaderChanges int            `json:"leader_changes"`
-	MaxTerm       uint64         `json:"max_term"`
-	FirstLeaderMS int64          `json:"first_leader_ms"`
-	Proposed      int            `json:"proposed"`
-	Committed     int            `json:"committed"`
-	OpsTotal      int            `json:"ops_total,omitempty"`
-	Definite      int            `json:"ops_definite,omitempty"`
-	Unknown       int            `json:"ops_unknown,omitempty"`
-	ByKind        map[string]int `json:"ops_by_kind,omitempty"`
-	CondOK        int            `json:"cond_ok,omitempty"`
-	CondFailed    int            `json:"cond_failed,omitempty"`
-	Sessions      int            `json:"sessions,omitempty"`
-	CheckMS       int64          `json:"check_ms,omitempty"`
-	Snapshots     int            `json:"snapshots"`
-	Restores      int            `json:"restores"`
-	Installs      int            `json:"installs"`
-	MaxLogLen     uint64         `json:"max_log_len"`
-	Faults        map[string]int `json:"faults"`
-	LostDir       int            `json:"lost_dir_entries"`
-	LostBytes     int            `json:"lost_bytes"`
-	TornFiles     int            `json:"torn_files"`
-	Net           sim.NetStats   `json:"net"`
-	Events        uint64         `json:"events"`
-	VirtualMS     int64          `json:"virtual_ms"`
-	WallMS        int64          `json:"wall_ms"`
-	TraceHash     string         `json:"trace_hash"`
+	Seed   uint64 `json:"seed"`
+	System string `json:"system"`
+	Engine string `json:"engine,omitempty"`
+	// LSM work on the nodes running at the end, counted since each one's
+	// last start (a lower bound for the run).
+	LSMFlushes     int            `json:"lsm_flushes,omitempty"`
+	LSMCompactions int            `json:"lsm_compactions,omitempty"`
+	Profile        string         `json:"profile"`
+	Nodes          int            `json:"nodes"`
+	Verdict        check.Verdict  `json:"verdict"`
+	Violation      string         `json:"violation,omitempty"`
+	Healed         bool           `json:"healed"`
+	LeaderChanges  int            `json:"leader_changes"`
+	MaxTerm        uint64         `json:"max_term"`
+	FirstLeaderMS  int64          `json:"first_leader_ms"`
+	Proposed       int            `json:"proposed"`
+	Committed      int            `json:"committed"`
+	OpsTotal       int            `json:"ops_total,omitempty"`
+	Definite       int            `json:"ops_definite,omitempty"`
+	Unknown        int            `json:"ops_unknown,omitempty"`
+	ByKind         map[string]int `json:"ops_by_kind,omitempty"`
+	CondOK         int            `json:"cond_ok,omitempty"`
+	CondFailed     int            `json:"cond_failed,omitempty"`
+	Sessions       int            `json:"sessions,omitempty"`
+	CheckMS        int64          `json:"check_ms,omitempty"`
+	Snapshots      int            `json:"snapshots"`
+	Restores       int            `json:"restores"`
+	Installs       int            `json:"installs"`
+	MaxLogLen      uint64         `json:"max_log_len"`
+	Faults         map[string]int `json:"faults"`
+	LostDir        int            `json:"lost_dir_entries"`
+	LostBytes      int            `json:"lost_bytes"`
+	TornFiles      int            `json:"torn_files"`
+	Net            sim.NetStats   `json:"net"`
+	Events         uint64         `json:"events"`
+	VirtualMS      int64          `json:"virtual_ms"`
+	WallMS         int64          `json:"wall_ms"`
+	TraceHash      string         `json:"trace_hash"`
 
 	Final []raft.Status `json:"-"` // every node's status at the end (down nodes: zero)
 
@@ -294,6 +308,7 @@ func newRun(cfg Config) *Run {
 
 func (r *Run) result(nem *sim.Nemesis, end time.Duration) Result {
 	res := Result{
+		Engine:        r.Cfg.Node.Engine,
 		Seed:          r.Cfg.Seed,
 		System:        "raft",
 		Profile:       r.Cfg.Profile.Name,
@@ -323,6 +338,15 @@ func (r *Run) result(nem *sim.Nemesis, end time.Duration) Result {
 	}
 	if r.load != nil {
 		res.Proposed = r.load.proposed
+	}
+	for _, id := range r.ids {
+		if n := r.Node(id); n != nil {
+			if e, ok := n.SM().(interface{ EngineMetrics() lsm.Metrics }); ok {
+				m := e.EngineMetrics()
+				res.LSMFlushes += m.Flushes
+				res.LSMCompactions += m.Compactions
+			}
+		}
 	}
 	if k := r.kv; k != nil {
 		res.history = r.kvHistory

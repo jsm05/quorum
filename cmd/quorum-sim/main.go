@@ -48,6 +48,7 @@ type options struct {
 	out, trace, outDir string
 	appendOut          bool
 	propose            time.Duration
+	engine             string
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
@@ -68,6 +69,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fs.BoolVar(&o.appendOut, "append", false, "append to --out instead of replacing it")
 	fs.StringVar(&o.trace, "trace", "", "trace file for --replay (default out/trace-<system>-<seed>.txt)")
 	fs.StringVar(&o.outDir, "artifacts", "out", "directory for traces and violation pages")
+	fs.StringVar(&o.engine, "engine", "mem", "raft-kv only: state machine, mem or lsm (the full stack, M10)")
 	fs.DurationVar(&o.propose, "propose-every", 0, "raft only: propose a command to the leader at random intervals up to this long (0 = no load)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -76,6 +78,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	profile, ok := sim.Profiles[o.profile]
 	if !ok && !(o.profile == "headline" && o.system == "raft-kv") {
 		return fmt.Errorf("unknown profile %q (have %s, and headline for raft-kv)", o.profile, strings.Join(sim.ProfileNames(), ", "))
+	}
+	if o.engine != "mem" && o.engine != "lsm" {
+		return fmt.Errorf("unknown engine %q (have mem, lsm)", o.engine)
 	}
 	exec, err := newRunner(o, profile)
 	if err != nil {
@@ -125,6 +130,9 @@ func newRunner(o options, profile sim.Profile) (runner, error) {
 				raftsim.SnapshotHeavy(&cfg)
 			case "headline":
 				cfg = raftsim.HeadlineConfig(seed) // profile and size chosen by the seed (EVAL 2.2)
+			}
+			if o.engine == "lsm" {
+				raftsim.FullStack(&cfg)
 			}
 			cfg.FaultTime = o.faultTime
 			cfg.QuiesceTime = o.quiesce

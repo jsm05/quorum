@@ -9,6 +9,7 @@ import (
 
 	"github.com/jsm05/quorum/internal/bugs"
 	"github.com/jsm05/quorum/internal/kv"
+	"github.com/jsm05/quorum/internal/lsm"
 	"github.com/jsm05/quorum/internal/raft"
 	"github.com/jsm05/quorum/internal/vfs"
 	"github.com/jsm05/quorum/internal/wal"
@@ -63,7 +64,13 @@ type Config struct {
 	Dir            string        // ["raft"]
 	WAL            wal.Options
 	MaxSessions    int    // [kv.DefaultMaxSessions]
-	SnapDir        string // ["snap"]
+	SnapDir        string // ["snap"] (mem engine)
+
+	// Engine picks the state machine: EngineMem (default) or EngineLSM,
+	// which lives in EngineDir ["sm"] with options LSM.
+	Engine    string
+	EngineDir string
+	LSM       lsm.Options
 
 	// SnapshotThreshold: take a snapshot once this many entries have been
 	// applied since the last one [10,000]. TrailingEntries are kept in the
@@ -90,6 +97,9 @@ func (c Config) withDefaults() Config {
 	if c.SnapDir == "" {
 		c.SnapDir = "snap"
 	}
+	if c.EngineDir == "" {
+		c.EngineDir = "sm"
+	}
 	if c.SnapshotThreshold == 0 {
 		c.SnapshotThreshold = 10000
 	}
@@ -107,9 +117,9 @@ type Node struct {
 	raft *raft.Raft
 	wal  *wal.WAL
 
-	sm        *kv.MemSM
+	sm        StateMachine
 	waiters   map[uint64]waiter // by log index
-	snapIndex uint64            // index of the latest durable snapshot
+	snapIndex uint64            // index of the latest checkpoint the log was cut at
 	applied   uint64            // last index applied to the state machine
 	reads     map[uint64]*readWaiter
 	readCtx   uint64
@@ -119,25 +129,34 @@ type Node struct {
 	synced     raft.HardState // last hard state known durable
 }
 
-// Start opens the WAL, rebuilds Raft from it and starts the tick loop.
+// Start opens the state machine and the WAL, reconciles them, rebuilds
+// Raft and starts the tick loop.
+//
+// Reconciliation: the state machine comes back at some applied index A
+// (its last checkpoint or later). Raft is rebuilt as if from a snapshot at
+// A: log entries after A are kept if the log agrees with the state machine
+// at A, and replayed as commits are learned. If the log ends before A, or
+// disagrees at A (a crash after installing a leader's snapshot but before
+// cutting the log), the log is dropped and Raft starts at A. If the log
+// starts after A, entries the state machine never applied are gone and the
+// node refuses to start (ErrLogGap, INV-12).
 func Start(cfg Config, env Env, obs Observer) (*Node, error) {
 	cfg = cfg.withDefaults()
-	sm := kv.NewMemSM(cfg.MaxSessions)
-	snap, err := loadSnapshot(env.FS(), cfg.SnapDir)
+	sm, err := openStateMachine(cfg, env.FS())
 	if err != nil {
-		return nil, fmt.Errorf("node %d: %w", cfg.ID, err)
+		return nil, fmt.Errorf("node %d: open state machine: %w", cfg.ID, err)
 	}
-	if snap != nil {
-		if err := sm.Restore(snap.Data); err != nil {
-			return nil, fmt.Errorf("node %d: restore snapshot %d: %w", cfg.ID, snap.Meta.Index, err)
-		}
-		if obs != nil {
-			obs.Restored(cfg.ID, snap.Meta.Index, sm.Hash(), false)
-		}
+	meta := raft.SnapshotMeta{Index: sm.Applied(), Term: sm.AppliedTerm()}
+	if meta.Index > 0 && obs != nil {
+		obs.Restored(cfg.ID, meta.Index, sm.Hash(), false)
 	}
-	var meta raft.SnapshotMeta
-	if snap != nil {
-		meta = snap.Meta
+	var snap *raft.Snapshot
+	if meta.Index > 0 {
+		data, err := sm.Snapshot()
+		if err != nil {
+			return nil, fmt.Errorf("node %d: snapshot at start: %w", cfg.ID, err)
+		}
+		snap = &raft.Snapshot{Meta: meta, Data: data}
 	}
 	w, rp, err := wal.Open(env.FS(), cfg.Dir, cfg.WAL)
 	if err != nil {
@@ -298,41 +317,45 @@ func (n *Node) drain() {
 	}
 }
 
-// maybeSnapshot takes a snapshot once enough entries have been applied
-// since the last one, then lets go of the log behind it.
+// maybeSnapshot checkpoints the state machine once enough entries have
+// been applied since the last checkpoint, then lets go of the log behind
+// it. The log is only ever cut up to a checkpointed index: below that the
+// state machine could not rebuild itself after a crash.
 func (n *Node) maybeSnapshot() error {
+	idx := n.sm.Applied()
+	if idx == 0 || idx < n.snapIndex+n.cfg.SnapshotThreshold {
+		return nil
+	}
+	if err := n.sm.Checkpoint(); err != nil {
+		return err
+	}
+	data, err := n.sm.Snapshot()
+	if err != nil {
+		return err
+	}
+	snap := raft.Snapshot{Meta: raft.SnapshotMeta{Index: idx, Term: n.sm.AppliedTerm()}, Data: data}
+	if err := n.rewriteWAL(idx); err != nil {
+		return err
+	}
 	st := n.raft.Status()
-	if st.Applied < n.snapIndex+n.cfg.SnapshotThreshold {
-		return nil
-	}
-	e, ok := n.raft.Entry(st.Applied)
-	if !ok {
-		return nil
-	}
-	snap := raft.Snapshot{Meta: raft.SnapshotMeta{Index: st.Applied, Term: e.Term}, Data: n.sm.Snapshot()}
-	if err := saveSnapshot(n.env.FS(), n.cfg.SnapDir, snap); err != nil {
-		return err
-	}
-	if err := n.rewriteWAL(snap.Meta.Index); err != nil {
-		return err
-	}
-	n.snapIndex = snap.Meta.Index
+	n.snapIndex = idx
 	n.raft.SetSnapshot(snap)
-	if snap.Meta.Index > n.cfg.TrailingEntries {
-		n.raft.Compact(max(snap.Meta.Index-n.cfg.TrailingEntries, st.SnapIndex))
+	if idx > n.cfg.TrailingEntries {
+		n.raft.Compact(max(idx-n.cfg.TrailingEntries, st.SnapIndex))
 	}
 	return nil
 }
 
-// install saves a snapshot received from the leader and restores the state
-// machine from it. The snapshot file is made durable before the WAL is cut,
-// so a crash in between leaves either the old state or the new one.
+// install restores the state machine from a snapshot received from the
+// leader. The state machine makes the new state durable before Restore
+// returns, and only then is the WAL cut, so a crash in between leaves
+// either the old state or the new one (Start reconciles the log).
 func (n *Node) install(snap raft.Snapshot) error {
-	if err := saveSnapshot(n.env.FS(), n.cfg.SnapDir, snap); err != nil {
-		return err
-	}
-	if err := n.sm.Restore(snap.Data); err != nil {
+	if err := n.sm.Restore(snap.Meta.Term, snap.Data); err != nil {
 		return fmt.Errorf("install snapshot %d: %w", snap.Meta.Index, err)
+	}
+	if got := n.sm.Applied(); got != snap.Meta.Index {
+		return fmt.Errorf("install snapshot %d: state machine is at %d", snap.Meta.Index, got)
 	}
 	if n.obs != nil {
 		n.obs.Restored(n.cfg.ID, snap.Meta.Index, n.sm.Hash(), true)
@@ -344,13 +367,23 @@ func (n *Node) install(snap raft.Snapshot) error {
 	n.applied = snap.Meta.Index
 	n.raft.SetSnapshot(snap)
 	// Proposals at indexes the snapshot covers will never be applied here.
-	for idx, w := range n.waiters {
+	for _, idx := range sortedWaiters(n.waiters) {
 		if idx <= snap.Meta.Index {
+			w := n.waiters[idx]
 			delete(n.waiters, idx)
 			w.done(kv.Result{}, ErrProposalLost)
 		}
 	}
 	return nil
+}
+
+func sortedWaiters(m map[uint64]waiter) []uint64 {
+	keys := make([]uint64, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // rewriteWAL starts a new WAL segment holding the latest durable hard state
@@ -415,6 +448,9 @@ func (n *Node) persistDone(rd raft.Ready) {
 	}
 	for _, e := range rd.CommittedEntries {
 		n.apply(e)
+		if n.dead {
+			return
+		}
 	}
 	for _, rs := range rd.ReadStates {
 		if w := n.reads[rs.Ctx]; w != nil {
@@ -430,7 +466,11 @@ func (n *Node) persistDone(rd raft.Ready) {
 func (n *Node) apply(e raft.Entry) {
 	var r kv.Result
 	if e.Type == raft.EntryNormal {
-		r = n.sm.Apply(e.Index, e.Data)
+		r = n.sm.Apply(e.Index, e.Term, e.Data)
+		if err := n.sm.Err(); err != nil {
+			n.die(fmt.Errorf("apply %d: %w", e.Index, err))
+			return
+		}
 	}
 	n.applied = e.Index
 	if n.obs != nil {
@@ -491,7 +531,7 @@ func (n *Node) WALSegments() int { return len(n.wal.Segments()) }
 
 // SM returns the state machine, for local reads. A local read is only
 // linearizable if the caller has made sure of it (ReadIndex, M6).
-func (n *Node) SM() *kv.MemSM { return n.sm }
+func (n *Node) SM() StateMachine { return n.sm }
 
 // Dead reports whether the node stopped after a storage error.
 func (n *Node) Dead() bool { return n.dead }
