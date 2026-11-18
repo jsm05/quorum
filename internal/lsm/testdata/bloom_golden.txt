@@ -1,0 +1,6 @@
+"" [37 10 47 20 57 30 3]
+"a" [12 25 38 51 0 13 26]
+"quorum" [48 17 50 19 52 21 54]
+"k000" [30 53 12 35 58 17 40]
+"acct#1" [14 11 8 5 2 63 60]
+"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" [5 58 47 36 25 14 3]

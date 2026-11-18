@@ -2,8 +2,10 @@ package lsm
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"strings"
 	"testing"
@@ -45,7 +47,8 @@ func TestTableRoundTrip(t *testing.T) {
 		val       func(int) []byte
 	}{
 		{"many small entries", 5000, 4096, func(i int) []byte { return []byte(fmt.Sprintf("v%d", i)) }},
-		{"entries that fill a block exactly", 64, 64, func(i int) []byte { return bytes.Repeat([]byte{'x'}, 64-10-9-3) }},
+		// key len 1 + key 9 + seq 1 + kind 1 + value len 1 + value 51 = 64 bytes.
+		{"entries that fill a block exactly", 64, 64, func(i int) []byte { return bytes.Repeat([]byte{'x'}, 51) }},
 		{"value larger than a block", 10, 128, func(i int) []byte { return bytes.Repeat([]byte{byte('a' + i)}, 1000) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,10 +153,17 @@ func TestTableBadFiles(t *testing.T) {
 	size, _ := f.Size()
 	b := make([]byte, size)
 	f.ReadAt(b, 0)
+	// A well-formed footer that claims version 2: the CRC is recomputed, so
+	// only the version check can reject it.
+	wrongVersion := bytes.Clone(b)
+	ft := wrongVersion[size-footerSize:]
+	binary.LittleEndian.PutUint32(ft[24:28], tableVersion+1)
+	binary.LittleEndian.PutUint32(ft[28:32], crc32.Checksum(ft[:28], crcTable))
 	for name, data := range map[string][]byte{
-		"truncated": b[:size/2],
-		"empty":     {},
-		"bad magic": append(bytes.Clone(b[:size-1]), b[size-1]^0xff),
+		"wrong version": wrongVersion,
+		"truncated":     b[:size/2],
+		"empty":         {},
+		"bad magic":     append(bytes.Clone(b[:size-1]), b[size-1]^0xff),
 	} {
 		h, _ := fs.Create("bad.sst")
 		h.Write(data)
