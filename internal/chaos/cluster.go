@@ -3,6 +3,7 @@ package chaos
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -37,14 +38,26 @@ type proc struct {
 	paused bool
 }
 
+// freePort finds a port quorumd can bind later. It picks from 20000 to
+// 32767, below Linux's ephemeral range (32768 and up): a port the kernel
+// handed out for "listen on :0" could, once released, be taken by any
+// outgoing connection (a client's, a proxy's) before quorumd binds it, or
+// again before a killed node restarts. The first M12 campaign lost a run
+// to exactly that.
 func freePort() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
+	for tries := 0; tries < 1000; tries++ {
+		port := 20000 + portRand.IntN(12768)
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			continue // in use
+		}
+		ln.Close()
+		return ln.Addr().String(), nil
 	}
-	defer ln.Close()
-	return ln.Addr().String(), nil
+	return "", fmt.Errorf("no free port in 20000-32767")
 }
+
+var portRand = rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(os.Getpid())))
 
 func newCluster(bin, dir string, n int, env []string) (*cluster, error) {
 	c := &cluster{bin: bin, dir: dir, env: env, peer: map[raft.ID]string{}, api: map[raft.ID]string{},
@@ -110,6 +123,7 @@ func (c *cluster) start(id raft.ID) error {
 	cmd := exec.Command(c.bin, c.args(id)...)
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.Env = append(os.Environ(), c.env...)
+	orphanProof(cmd)
 	if err := cmd.Start(); err != nil {
 		log.Close()
 		return err
