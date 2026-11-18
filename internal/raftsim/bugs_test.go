@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jsm05/quorum/internal/bugs"
 	"github.com/jsm05/quorum/internal/check"
+	"github.com/jsm05/quorum/internal/sim"
 )
 
 // plantedBugs lists the Raft-level planted bugs and the run that should
@@ -39,6 +41,28 @@ var plantedBugs = []struct {
 	{bugs.B10, "condition evaluated on the leader at propose time", kvRun, 2000, ""},
 	{bugs.B11, "session table left out of snapshots", snapRun, 2000, ""},
 	{bugs.B12, "ReadIndex served before the leader commits in its term", kvRun, 3000, "raft.TestReadIndex"},
+}
+
+// storageBugs only exist on the full stack (QUORUM_ENGINE=lsm). Each also
+// has a storage-level test that must catch it (scripts/bugs.sh); here the
+// question is whether the simulator notices it through the whole system.
+var storageBugs = []struct {
+	id       bugs.ID
+	what     string
+	config   func(seed uint64) Config
+	budget   int
+	scripted string
+}{
+	{bugs.B13, "compaction drops a tombstone above the bottom level", kvRun, 2000, "lsm.TestNoResurrection"},
+	{bugs.B14, "no directory fsync after renaming CURRENT", crashKV, 2000, "lsm.TestCrashDuringOpen"},
+	{bugs.B15, "WAL trusts records with a bad checksum", crashKV, 1000, "wal.TestBadChecksumInLastRecordIsDropped"},
+}
+
+// crashKV is the crash-heavy run with clients.
+func crashKV(seed uint64) Config {
+	cfg := kvRun(seed)
+	cfg.Profile = sim.Profiles["crash-heavy"]
+	return cfg
 }
 
 // snapRun is the snapshot-heavy run with clients.
@@ -74,15 +98,24 @@ func mixedLoad(seed uint64) Config {
 func TestPlantedBugs(t *testing.T) {
 	defer bugs.Set()
 	only := os.Getenv("QUORUM_ONLY") // e.g. QUORUM_ONLY=B09 to run one bug
+	full := os.Getenv("QUORUM_ENGINE") == "lsm"
+	list := plantedBugs
+	if full {
+		list = append(slices.Clone(list), storageBugs...)
+	}
 	var rows []string
-	for _, pb := range plantedBugs {
+	for _, pb := range list {
 		if only != "" && !strings.Contains(only, string(pb.id)) {
 			continue
 		}
 		bugs.Set(pb.id)
 		caughtAt, how := 0, ""
 		for seed := uint64(1); seed <= uint64(pb.budget); seed++ {
-			r := Execute(pb.config(seed))
+			cfg := pb.config(seed)
+			if full {
+				FullStack(&cfg)
+			}
+			r := Execute(cfg)
 			if r.Verdict == check.Illegal {
 				caughtAt, how = int(seed), r.Violation
 				break
@@ -107,7 +140,13 @@ func TestPlantedBugs(t *testing.T) {
 	}
 	if os.Getenv("QUORUM_WRITE_RESULTS") == "1" {
 		var b strings.Builder
-		b.WriteString("# Raft planted bugs\n\n")
+		name := "raft-planted-bugs.md"
+		if full {
+			name = "full-stack-planted-bugs.md"
+			b.WriteString("# Planted bugs on the full stack\n\n")
+		} else {
+			b.WriteString("# Raft planted bugs\n\n")
+		}
 		fmt.Fprintf(&b, "Code commit: `%s`. Regenerate with `make bugs-results`.\n\n", os.Getenv("QUORUM_COMMIT"))
 		b.WriteString("Each bug is switched on alone (build tag `quorum_bugs`) and seeds are run from 1 until the first violation. ")
 		b.WriteString("Only the black-box invariants are on (the T3.14 persist-order check is off), so nothing here is caught by a check written for that bug.\n\n")
@@ -115,7 +154,11 @@ func TestPlantedBugs(t *testing.T) {
 		for _, r := range rows {
 			b.WriteString(r + "\n")
 		}
-		path := filepath.Join("..", "..", "results", "raft-planted-bugs.md")
+		if full {
+			b.WriteString("\nEvery node runs the LSM engine (`raftsim.FullStack`: 4 KiB memtables, L0 compaction at 2 tables, 2 KiB L1). ")
+			b.WriteString("\"Scripted only\" means random seeds did not expose the bug through the whole system within the budget, and the named storage test does (`make bugs`).\n")
+		}
+		path := filepath.Join("..", "..", "results", name)
 		if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}

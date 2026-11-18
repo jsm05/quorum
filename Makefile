@@ -52,6 +52,7 @@ m1-results:
 bugs:
 	./scripts/bugs.sh
 
-## bugs-results: regenerate results/raft-planted-bugs.md
+## bugs-results: regenerate results/raft-planted-bugs.md and results/full-stack-planted-bugs.md
 bugs-results:
 	QUORUM_WRITE_RESULTS=1 QUORUM_COMMIT=$$(git rev-parse --short HEAD) $(GO) test -tags quorum_bugs -count=1 -run TestPlantedBugs ./internal/raftsim/
+	QUORUM_ENGINE=lsm QUORUM_WRITE_RESULTS=1 QUORUM_COMMIT=$$(git rev-parse --short HEAD) $(GO) test -tags quorum_bugs -count=1 -timeout 60m -run TestPlantedBugs ./internal/raftsim/
