@@ -12,53 +12,50 @@ Updated at the end of every build session. The next session starts by reading th
 | M4 | Raft log replication | done | 2026-11-17 | see `results/m4-replication.md` |
 | M5 | KV state machine, conditional writes, sessions | done | 2026-11-17 | see `results/m5-kv.md` |
 | M6 | Snapshots, log compaction, ReadIndex, CheckQuorum | done | 2026-11-17 | Tier A headline: `results/m6-headline.md` |
-| M7 | LSM 1: memtable, WAL, recovery | next | | |
-| M8 | LSM 2: SSTables, bloom filters, flush, manifest | not started | | |
-| M9 | LSM 3: compaction, merging iterator, snapshots | not started | | |
+| M7 | LSM 1: memtable, WAL, recovery | done | 2026-11-18 | see `results/m7-bench.md` |
+| M8 | LSM 2: SSTables, bloom filters, flush, manifest | done | 2026-11-18 | bloom 0.825% FP, see `results/m8-lsm.md` |
+| M9 | LSM 3: compaction, merging iterator, snapshots | next | | |
 | M10 | LSM as the Raft state machine | not started | | |
 | M11 | Real cluster | not started | | |
 | M12 | Process-level chaos | not started | | |
 | M13 | Benchmarks and three optimisations | not started | | |
 | M14 | Results, write-up, demo | not started | | |
 
-## Current state (end of session 3, 2026-11-17)
+## Current state (end of session 4, 2026-11-18)
 
 **Added this session**
 
 | Package | What it does |
 |---|---|
-| `internal/kv` | Items (S, N, BOOL), condition trees evaluated at apply time, update actions, versioned JSON command codec, sessions keyed by registration index with deterministic LRU eviction, `MemSM` with `Snapshot`/`Restore` and a sorted-key state hash. B09, B11 switches; `Preview`/`CondHolds` exist only for B03/B10. |
-| `internal/raft` | Log with a snapshot offset, `Compact`, `SetSnapshot`, chunked InstallSnapshot (resent on heartbeats, out-of-order chunks answered with the wanted offset), `ReadIndex` (waits for the term's no-op, then a majority-acked heartbeat round), CheckQuorum. `Propose` returns (index, term). B12 switch. |
-| `internal/node` | Applies entries through `MemSM`; proposal waiters by index (term mismatch: `ErrProposalLost`); `Read` via ReadIndex; snapshots every `SnapshotThreshold` entries (file: temp, fsync, rename, dir fsync; then WAL rotated into a segment with hard state and tail, older segments removed); installs leader snapshots the same way; restart restores the snapshot then rebuilds the WAL against it (`ErrLogGap` = INV-12). `WAL.Rotate`. |
-| `internal/raftsim` | Session clients (DESIGN 8.6) with backoff, hints and a 10 s deadline; server-side request handling; Porcupine + log witness + INV-9 on every run with clients; INV-11 via a shadow state machine; compaction-aware INV-2/3/4/7; `snapshot-heavy` profile; `HeadlineConfig` (EVAL 2.2); planted bugs B01 to B12. |
-| `cmd/quorum-sim` | System `raft-kv`; profiles `snapshot-heavy` and `headline` for it. |
+| `internal/lsm` | Batches (one WAL record each, so atomic across crashes) with a strict decoder; seeded skip-list memtable ordered by (user key asc, seq desc); `DB` with `Open`, `Apply`, `Get`, `NewIterator`, `Flush`, `Close`. SSTables: 4 KiB data blocks, bloom filter block, index block, 40-byte footer with version and magic, CRC32C on every block. Bloom: FNV-1a 64 double hashing, 10 bits/key, 7 probes. Flush to L0 (rotate WAL, write and fsync table and dir, fsync manifest edit, then delete WAL segments). Manifest of version edits in WAL framing; `CURRENT` via temp, fsync, rename, dir fsync. Open replays manifest and WAL tail, flushes it, writes a fresh manifest, switches CURRENT, removes strays. Merging iterator (linear scan). B14 switch. |
+| `internal/wal` | `EncodeRecord`/`DecodeRecord` exported for the manifest. |
 
 **Done-when evidence**
 
 | Box | Evidence |
 |---|---|
-| M5: 1,000 mixed seeds, 0 violations/unknown/stuck | 1,000 Ok, 1,708,556 ops checked, 13 unknown (`results/m5-kv.md`) |
-| M5: median run at least 500 definite ops | Median 1,721 (M5 run), 1,709 in `TestKVUnderFaults` |
-| M5: B01, B02, B03, B09, B10 caught | B01 seed 14 and B02 seed 4 (Porcupine), B03 and B10 seed 1 (log witness), B09 seed 1 (INV-9) |
-| M5: condition table at least 60 cases, decoder fuzzed 60 s | 64 cases; 3.3M fuzz inputs, no failure |
-| M5: log witness agrees with Porcupine on every seed | Both run on every run with clients; both Ok on all 1,000 M5 seeds and 10,000 headline seeds |
-| M6: 2,000 seeds across the four profiles | 4 x 500, all Ok (`results/m6-profiles.md`) |
-| M6: B11 and B12 caught | B11 seed 1 (INV-11), B12 seed 937 (Porcupine) and `raft.TestReadIndex` |
-| M6: log length bounded | Longest log 552 in 10 virtual minutes, bound 806 (`TestLogStaysBounded`) |
-| M6: InstallSnapshot ends with the leader's state | INV-11 on every install and restart; `TestFollowerCatchesUpFromSnapshot` with lost chunks |
-| M6: reads create no log entries | 1 write + 60 reads commit 3 entries (`TestReadsDoNotGrowTheLog`) |
-| M6: Tier A headline, 10,000 seeds | 9,999 valid runs, 0 violations, 0 inconclusive, 0 stuck; 16,523,419 ops; 313,566 faults (`results/m6-headline.md`) |
+| M7: 10,000 random sequences with crashes, 0 differences | `TestCrashModelSync` 10,000 and `TestCrashModelNoSync` 2,000, all pass |
+| M7: sync mode keeps every returned batch; no-sync recovers a prefix | Checked in each crash sequence; `TestCrashDuringApply` (crash at each op of a 50-key batch: all or nothing) |
+| M7: iterator in order under random inserts and deletes | `TestEngineMatchesMap` (100k ops), `state()` checks order on every read |
+| M7: benchmark baseline in `results/` | `results/m7-bench.md`: 4 µs per batch on CrashFS, 158 µs with a real fsync, Get 0.37 µs |
+| M8: 4 KiB memtable model test, 10,000 sequences | 0 differences; 21,881 flushes, 40,000 recoveries |
+| M8: crash at every op of one flush | `TestCrashDuringFlush` (and `TestCrashDuringOpen` for the manifest switch) |
+| M8: bloom, 1M keys | 0 false negatives, 0.825% false positives |
+| M8: any single byte flip gives right data or a checksum error | `TestTableCorruptionIsDetected` |
+| M8: B14 caught | Crash point 22 of 23 in `TestCrashDuringOpen`; seed 1 of the crash model (`results/storage-planted-bugs.md`) |
 
-All 12 planted bugs that exist so far are caught by random seeds (`results/raft-planted-bugs.md`), B04 now at seed 1,644 (it was "scripted only" at M4).
+The harness found no engine bugs in M7 or M8 (FAILURE_LOG unchanged). Two test-code mistakes were fixed on the way (a prefix match in a test log lookup, a wrong byte count for the "exactly fills a block" case).
 
-## Next session: M7 and M8 (the LSM)
+## Next session: M9 and M10
 
-M7 to M9 only need `internal/vfs`, `internal/wal` and CrashFS. They do not touch Raft. The LSM must eventually implement the same role `kv.MemSM` plays for the node (DESIGN 8.3 `StateMachine`): apply a batch atomically with the applied index, snapshot as a stream, restore. M10 swaps it in.
+M9: leveled compaction behind an explicit `MaintenanceStep()`, tested directly against the merging iterator (T9.1), tombstones dropped only at the bottom level (B13), sequence-number snapshots. M10 then swaps the LSM in for `kv.MemSM` under Raft and reruns the headline. Things M9 must handle that M8 sidesteps: deleting tables after a compaction edit is durable (the same ordering problem as B14), and the read path's per-read block decode.
 
 ## Known issues
 
 - One headline run (seed 4562) fell under the 500-operation validity bar (487) and counts as invalid.
-- `make test` with `-race` takes about 100 s on 2 vCPUs, above the 90 s budget; seed counts under `-race` were cut to a thirtieth.
+- `make test` with `-race` takes about 100 s on 2 vCPUs, above the 90 s budget; seed counts under `-race` were cut to a thirtieth. On 2026-11-18 `go test -race -short ./...` took 168 s in the chat workspace, 160 s of it in `raftsim` (unchanged code; the workspace seems slower). Watch the CI time.
+- Flush runs inline inside `Apply`, so a write that fills the memtable pays for the whole flush. There is no immutable memtable yet (DESIGN 8.4 lists one).
+- Every table read decodes its whole 4 KiB block (about 19 µs for a key in the oldest of 10 tables). No block cache.
 - T6.8 (scripted stale-leader read) has no dedicated test. Stale reads are covered by Porcupine on every run and by B01/B12 being caught.
 - INV-4 only checks entries first applied while the cluster's highest term was below the new leader's term (cannot fire wrongly, may miss some cases). INV-3 runs every 2,000 events.
 - Ending any partition fault heals all links (`nemesis.go`).
