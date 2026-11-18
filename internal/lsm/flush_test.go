@@ -117,7 +117,7 @@ func TestFlush(t *testing.T) {
 	checkGets(t, db, model, 50)
 
 	tableSync := logIndex(fs.log, "sync db/000", false)
-	dirSync := logIndex(fs.log, "syncdir db", false)
+	dirSync := slices.Index(fs.log, "syncdir db")
 	manifestSync := logIndex(fs.log, "sync db/MANIFEST-", true)
 	walRemove := logIndex(fs.log, "remove db/wal/", false)
 	if tableSync < 0 || dirSync < tableSync || manifestSync < dirSync || walRemove < manifestSync {
@@ -372,4 +372,40 @@ func TestManifest(t *testing.T) {
 			t.Fatalf("open removed a file it does not own (dir: %v)", names)
 		}
 	})
+}
+
+// Reads that go through 10 tables: a key in the oldest table, and an
+// absent key (each table's bloom filter should answer without a block read).
+func benchTables(b *testing.B) *DB {
+	db, err := Open(newFS(1), dbDir, Options{})
+	must(b, err)
+	for tbl := 0; tbl < 10; tbl++ {
+		batch := &Batch{}
+		for i := 0; i < 1000; i++ {
+			batch.Put([]byte(fmt.Sprintf("t%02d-%04d", tbl, i)), []byte("value"))
+		}
+		must(b, db.Apply(batch))
+		must(b, db.Flush())
+	}
+	return db
+}
+
+func BenchmarkGetOldestTable(b *testing.B) {
+	db := benchTables(b)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok, _ := db.Get([]byte(fmt.Sprintf("t00-%04d", i%1000))); !ok {
+			b.Fatal("missing")
+		}
+	}
+}
+
+func BenchmarkGetAbsent(b *testing.B) {
+	db := benchTables(b)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok, _ := db.Get([]byte(fmt.Sprintf("absent-%d", i))); ok {
+			b.Fatal("found")
+		}
+	}
 }
