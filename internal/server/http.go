@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jsm05/quorum/internal/api"
+	"github.com/jsm05/quorum/internal/bugs"
 	"github.com/jsm05/quorum/internal/kv"
 	"github.com/jsm05/quorum/internal/raft"
 )
@@ -18,6 +19,7 @@ type request struct {
 	read bool
 	key  string
 	data []byte
+	cmd  kv.Command // the decoded write (planted bugs B03 and B10 look at it)
 	done chan reply // buffered: the loop never blocks on it
 }
 
@@ -32,6 +34,9 @@ type reply struct {
 // from the node's callback, also on the loop goroutine.
 func (s *Server) handle(r *request) {
 	cb := func(res kv.Result, err error) { r.done <- reply{res: res, err: err} }
+	if s.plantedBug(r) {
+		return
+	}
 	var err error
 	if r.read {
 		err = s.node.Read(r.key, cb)
@@ -43,6 +48,41 @@ func (s *Server) handle(r *request) {
 	} else if err != nil {
 		r.done <- reply{err: err}
 	}
+}
+
+// plantedBug runs the request-handling planted bugs, the same ones the
+// simulator's request handler has (internal/raftsim), so M12 can check
+// that real-process runs catch them. In a normal build bugs.On is a
+// constant false and this compiles to nothing. It reports whether it
+// answered the request.
+func (s *Server) plantedBug(r *request) bool {
+	st := s.node.Status()
+	leader := st.Role == raft.Leader
+	isWrite := !r.read && (r.cmd.Kind == kv.CmdPut || r.cmd.Kind == kv.CmdUpdate || r.cmd.Kind == kv.CmdDelete)
+	switch {
+	case r.read && (bugs.On(bugs.B02) || (bugs.On(bugs.B01) && leader)):
+		// B01, B02: answer reads from local state without ReadIndex.
+		it, ok := s.node.SM().Get(r.key)
+		r.done <- reply{res: kv.Result{Status: kv.StatusOK, Found: ok, Item: it}}
+		return true
+	case bugs.On(bugs.B10) && isWrite && leader && r.cmd.Cond != nil:
+		// B10: check the condition on the leader now, not at apply time.
+		if !s.node.SM().CondHolds(r.cmd.Key, r.cmd.Cond) {
+			r.done <- reply{res: kv.Result{Status: kv.StatusConditionFailed}}
+			return true
+		}
+		r.cmd.Cond = nil
+		r.data = kv.Encode(r.cmd)
+	case bugs.On(bugs.B03) && isWrite && leader:
+		// B03: acknowledge a write before it commits.
+		if s.node.Propose(r.data, nil) == nil {
+			r.done <- reply{res: s.node.SM().Preview(r.data)}
+		} else {
+			r.done <- reply{notLeader: true, leader: st.Lead}
+		}
+		return true
+	}
+	return false
 }
 
 const maxBody = 1 << 20
@@ -89,7 +129,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, op string, b
 		s.fail(w, op, http.StatusBadRequest, api.ErrValidation, err.Error())
 		return
 	}
-	s.submit(w, r, op, start, &request{data: kv.Encode(cmd), done: make(chan reply, 1)})
+	s.submit(w, r, op, start, &request{data: kv.Encode(cmd), cmd: cmd, done: make(chan reply, 1)})
 }
 
 func (s *Server) serveGet(w http.ResponseWriter, r *http.Request) {

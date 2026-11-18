@@ -296,14 +296,14 @@ func (u *Update) ToKV() (*kv.Update, error) {
 	for _, a := range sortedKeys(u.Set) {
 		v, err := u.Set[a].ToKV()
 		if err != nil {
-			return nil, fmt.Errorf("Set %q: %w", a, err)
+			return nil, fmt.Errorf("api: update Set %q: %w", a, err)
 		}
 		out.Set = append(out.Set, kv.SetAction{Attr: a, Value: v})
 	}
 	for _, a := range sortedKeys(u.Add) {
 		v, err := u.Add[a].ToKV()
 		if err != nil || v.Kind != kv.KindN {
-			return nil, fmt.Errorf("Add %q: needs an N value", a)
+			return nil, fmt.Errorf("api: update Add %q: needs an N value", a)
 		}
 		out.Add = append(out.Add, kv.AddAction{Attr: a, Delta: v.N})
 	}
