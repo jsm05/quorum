@@ -108,10 +108,10 @@ func TestFlush(t *testing.T) {
 
 	fs.log = nil
 	must(t, db.Flush())
-	if len(db.tables) != 1 || db.mem.count != 0 {
-		t.Fatalf("after flush: %d tables, %d memtable entries", len(db.tables), db.mem.count)
+	if len(db.levels[0]) != 1 || db.mem.count != 0 {
+		t.Fatalf("after flush: %d tables, %d memtable entries", len(db.levels[0]), db.mem.count)
 	}
-	if after := versions(t, db.tables[0].t.iter()); !reflect.DeepEqual(after, before) {
+	if after := versions(t, db.levels[0][0].t.iter()); !reflect.DeepEqual(after, before) {
 		t.Fatalf("table has %d versions, memtable had %d", len(after), len(before))
 	}
 	checkGets(t, db, model, 50)
@@ -137,7 +137,7 @@ func TestFlush(t *testing.T) {
 // T8.11: the same key overwritten across 5 flushes, then deleted.
 func TestOverwriteAcrossFlushes(t *testing.T) {
 	fs := newFS(1)
-	db, err := Open(fs, dbDir, Options{})
+	db, err := Open(fs, dbDir, Options{ManualMaintenance: true})
 	must(t, err)
 	for i := 0; i < 5; i++ {
 		b := &Batch{}
@@ -146,8 +146,8 @@ func TestOverwriteAcrossFlushes(t *testing.T) {
 		must(t, db.Apply(b))
 		must(t, db.Flush())
 	}
-	if len(db.tables) != 5 {
-		t.Fatalf("%d tables, want 5", len(db.tables))
+	if len(db.levels[0]) != 5 {
+		t.Fatalf("%d tables, want 5", len(db.levels[0]))
 	}
 	get := func(want string) {
 		t.Helper()
@@ -165,7 +165,7 @@ func TestOverwriteAcrossFlushes(t *testing.T) {
 	must(t, db.Flush())
 	get("") // and in the newest table
 	must(t, db.Close())
-	db, err = Open(fs, dbDir, Options{})
+	db, err = Open(fs, dbDir, Options{ManualMaintenance: true})
 	must(t, err)
 	get("")
 	if got := state(t, db); len(got) != 5 || got["k"] != "" {
@@ -186,8 +186,8 @@ func TestEngineMatchesMapFlushing(t *testing.T) {
 			t.Fatalf("round %d: state differs from the model", round)
 		}
 	}
-	if len(db.tables) < 10 {
-		t.Fatalf("only %d tables: the memtable limit is not flushing", len(db.tables))
+	if m := db.Metrics(); m.Flushes < 10 || m.Compactions == 0 {
+		t.Fatalf("%d flushes, %d compactions: the limits are not kicking in", m.Flushes, m.Compactions)
 	}
 }
 
@@ -331,8 +331,8 @@ func TestManifest(t *testing.T) {
 			if got := state(t, db); !reflect.DeepEqual(got, model) {
 				t.Fatalf("reopen %d: state differs", i)
 			}
-			if len(db.tables) != 2 {
-				t.Fatalf("reopen %d: %d tables, want 2", i, len(db.tables))
+			if len(db.levels[0]) != 2 {
+				t.Fatalf("reopen %d: %d tables, want 2", i, len(db.levels[0]))
 			}
 			must(t, db.Close())
 		}

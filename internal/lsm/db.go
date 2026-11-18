@@ -17,6 +17,12 @@ type Options struct {
 	MemtableSize int  // flush the memtable past this many bytes [4 MiB]
 	NoSync       bool // do not fsync the WAL on every batch
 	WAL          wal.Options
+
+	L0CompactionTrigger int   // compact L0 at this many files [4]
+	L0StopWrites        int   // refuse writes at this many L0 files [12]
+	BaseLevelSize       int64 // target size of L1; each deeper level is 10x [10 MiB]
+	TableSize           int64 // target size of a compaction output table [2 MiB]
+	ManualMaintenance   bool  // do not compact inside Apply; the caller runs MaintenanceStep
 }
 
 // DB is an open engine. It is not safe for use from several goroutines.
@@ -36,6 +42,7 @@ type DB struct {
 	seq  uint64 // last sequence number used
 
 	tables      []*tableFile // L0, oldest first
+	levels      [numLevels][]*tableFile
 	manifest    vfs.File
 	manifestNum uint64
 	nextFile    uint64 // next number for a table or manifest
