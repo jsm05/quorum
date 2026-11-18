@@ -72,6 +72,9 @@ type WAL struct {
 
 const headerSize = 9 // length u32 + crc32c u32 + type u8
 
+// HeaderSize is the framing overhead of one record, in bytes.
+const HeaderSize = headerSize
+
 var crcTable = crc32.MakeTable(crc32.Castagnoli)
 
 const segmentSuffix = ".wal"

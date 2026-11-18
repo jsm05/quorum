@@ -29,6 +29,9 @@ expect_test_failure B11 ./internal/kv/ 'TestSnapshotRestore'
 # that point, and the random crash model hits it at seed 1.
 expect_test_failure B14 ./internal/lsm/ 'TestCrashDuringOpen'
 expect_test_failure B14 ./internal/lsm/ 'TestCrashModelFlushing'
+# B13 needs a tombstone compacted above an older copy of its key.
+expect_test_failure B13 ./internal/lsm/ 'TestNoResurrection'
+expect_test_failure B13 ./internal/lsm/ 'TestCrashModelCompaction'
 
 out=$(go test -tags quorum_bugs -count=1 -run TestPlantedBugs -v ./internal/raftsim/ 2>&1) || status=1
 echo "$out" | grep -E 'caught|^(ok|FAIL|---)'

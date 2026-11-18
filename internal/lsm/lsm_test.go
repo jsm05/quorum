@@ -29,16 +29,7 @@ func key(i int) []byte { return []byte(fmt.Sprintf("k%03d", i)) }
 // state reads the whole visible state through the iterator.
 func state(t testing.TB, db *DB) map[string]string {
 	t.Helper()
-	out := map[string]string{}
-	var prev []byte
-	for it := db.NewIterator(); it.Valid(); it.Next() {
-		if prev != nil && bytes.Compare(prev, it.Key()) >= 0 {
-			t.Fatalf("iterator out of order: %q then %q", prev, it.Key())
-		}
-		prev = append([]byte(nil), it.Key()...)
-		out[string(it.Key())] = string(it.Value())
-	}
-	return out
+	return iterState(t, db.NewIterator())
 }
 
 // checkGets compares Get on every key in the key space with the model.

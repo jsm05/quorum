@@ -1,6 +1,7 @@
 package lsm
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"path"
@@ -12,9 +13,25 @@ import (
 	"github.com/jsm05/quorum/internal/vfs"
 )
 
-// smallOpts makes flushes and compactions happen after a few KiB.
+// smallOpts makes flushes and compactions happen after a few KiB, and
+// pushes data below L1 even with a few dozen keys (so tombstones have
+// deeper copies to hide, which is what B13 needs).
 func smallOpts() Options {
-	return Options{MemtableSize: 2048, L0CompactionTrigger: 2, BaseLevelSize: 8 << 10, TableSize: 2 << 10}
+	return Options{MemtableSize: 2048, L0CompactionTrigger: 2, BaseLevelSize: 512, TableSize: 1024}
+}
+
+// applyManual applies b, running maintenance while the engine stalls.
+func applyManual(t testing.TB, db *DB, b *Batch) {
+	t.Helper()
+	for {
+		err := db.Apply(b)
+		if !errors.Is(err, ErrWriteStall) {
+			must(t, err)
+			return
+		}
+		_, err = db.MaintenanceStep()
+		must(t, err)
+	}
 }
 
 // iterState reads every live key through it, checking order, and closes it.
@@ -191,7 +208,7 @@ func TestCompactionKeepsVisibleState(t *testing.T) {
 		for i := 0; i < 20+rng.IntN(200); i++ {
 			var b *Batch
 			b, model = randomBatch(rng, model, 60, 1+rng.IntN(5))
-			must(t, db.Apply(b))
+			applyManual(t, db, b)
 			if rng.IntN(15) == 0 {
 				snaps = append(snaps, pinned{db.NewSnapshot(), maps(model)})
 			}
@@ -232,7 +249,7 @@ func TestLevelInvariant(t *testing.T) {
 	model := map[string]string{}
 	for i := 0; i < 3000; i++ {
 		var b *Batch
-		b, model = randomBatch(rng, model, 400, 1+rng.IntN(8))
+		b, model = randomBatch(rng, model, 3000, 1+rng.IntN(8))
 		must(t, db.Apply(b))
 		must(t, db.checkLevels())
 	}
@@ -434,7 +451,7 @@ func TestCrashDuringCompaction(t *testing.T) {
 // crashSequenceSnap is the full model test: overwrites, deletes, pinned
 // snapshots checked against the history, compactions inline, crashes at
 // random filesystem operations.
-func crashSequenceSnap(t *testing.T, seed uint64) (compactions int) {
+func crashSequenceSnap(t *testing.T, seed uint64) (compactions, deepTables int) {
 	rng := rand.New(rand.NewPCG(seed, 11))
 	fs := newFS(seed)
 	history := []map[string]string{{}}
@@ -487,11 +504,15 @@ func crashSequenceSnap(t *testing.T, seed uint64) (compactions int) {
 				snaps = slices.Delete(snaps, j, j+1)
 			}
 		}
-		compactions += db.Metrics().Compactions
+		m := db.Metrics()
+		compactions += m.Compactions
+		for l := 2; l < numLevels; l++ {
+			deepTables += m.FilesPerLevel[l]
+		}
 		fs.Crash()
 		fs.Restart(vfs.RestartOptions{Tear: rng.IntN(2) == 0})
 	}
-	return compactions
+	return compactions, deepTables
 }
 
 // T9.8: the full model test, 10,000 sequences.
@@ -500,13 +521,14 @@ func TestCrashModelCompaction(t *testing.T) {
 	if testing.Short() {
 		n = 1000
 	}
-	total := 0
+	total, deep := 0, 0
 	for seed := uint64(1); seed <= uint64(n); seed++ {
-		total += crashSequenceSnap(t, seed)
+		c, d := crashSequenceSnap(t, seed)
+		total, deep = total+c, deep+d
 	}
-	t.Logf("%d sequences: %d compactions", n, total)
-	if total < n {
-		t.Fatalf("only %d compactions in %d sequences", total, n)
+	t.Logf("%d sequences: %d compactions; %d tables seen at L2 or deeper", n, total, deep)
+	if total < n || deep < n/10 {
+		t.Fatalf("only %d compactions and %d deep tables in %d sequences", total, deep, n)
 	}
 }
 

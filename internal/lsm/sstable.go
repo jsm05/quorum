@@ -165,6 +165,10 @@ func (w *tableWriter) add(k ikey, value []byte) error {
 }
 
 // writeBlock writes data and its CRC, and returns where data starts.
+// estimatedSize is the file size if the table were finished now, minus
+// the filter, index and footer.
+func (w *tableWriter) estimatedSize() int64 { return int64(w.off) + int64(len(w.block)) }
+
 func (w *tableWriter) writeBlock(data []byte) (uint64, error) {
 	off := w.off
 	buf := binary.LittleEndian.AppendUint32(bytes.Clone(data), crc32.Checksum(data, crcTable))
@@ -390,10 +394,9 @@ func (t *table) loadBlock(i int) ([]entry, error) {
 	return out, nil
 }
 
-// findBlock returns the first block whose last key is >= the newest
-// version of ukey, or len(index).
-func (t *table) findBlock(ukey []byte) int {
-	target := ikey{ukey: ukey, seq: math.MaxUint64}
+// findBlock returns the first block whose last key is >= target, or
+// len(index).
+func (t *table) findBlock(target ikey) int {
 	return sort.Search(len(t.index), func(i int) bool { return compareIkey(t.index[i].last, target) >= 0 })
 }
 
@@ -403,7 +406,14 @@ func (t *table) get(ukey []byte) ([]byte, Kind, bool, error) {
 	if !t.filter.mayContain(ukey) {
 		return nil, 0, false, nil
 	}
-	b := t.findBlock(ukey)
+	return t.lookup(ukey, math.MaxUint64)
+}
+
+// lookup returns the newest version of ukey with a sequence number at or
+// below readSeq, without consulting the bloom filter.
+func (t *table) lookup(ukey []byte, readSeq uint64) ([]byte, Kind, bool, error) {
+	target := ikey{ukey: ukey, seq: readSeq}
+	b := t.findBlock(target)
 	if b == len(t.index) {
 		return nil, 0, false, nil
 	}
@@ -411,7 +421,6 @@ func (t *table) get(ukey []byte) ([]byte, Kind, bool, error) {
 	if err != nil {
 		return nil, 0, false, err
 	}
-	target := ikey{ukey: ukey, seq: math.MaxUint64}
 	i := sort.Search(len(entries), func(i int) bool { return compareIkey(entries[i].key, target) >= 0 })
 	if i == len(entries) || !bytes.Equal(entries[i].key.ukey, ukey) {
 		return nil, 0, false, nil
@@ -466,7 +475,7 @@ func (it *tableIter) next() {
 }
 
 func (it *tableIter) seekGE(ukey []byte) {
-	b := it.t.findBlock(ukey)
+	b := it.t.findBlock(ikey{ukey: ukey, seq: math.MaxUint64})
 	if b == len(it.t.index) {
 		it.block, it.entries = b, nil
 		return
