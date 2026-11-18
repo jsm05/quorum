@@ -214,6 +214,7 @@ func (it *slIter) valid() bool   { return it.n != nil }
 func (it *slIter) key() ikey     { return it.n.key }
 func (it *slIter) value() []byte { return it.n.value }
 func (it *slIter) next()         { it.n = it.n.next[0] }
+func (it *slIter) err() error    { return nil }
 
 // seekGE moves to the newest version of the first user key >= ukey.
 func (it *slIter) seekGE(ukey []byte) {

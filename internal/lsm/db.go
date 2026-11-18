@@ -25,7 +25,18 @@ type DB struct {
 	mem    *skiplist
 	seq    uint64 // last sequence number used
 	closed bool
+	tables []*tableFile // L0, oldest first
 }
+
+// tableFile is one live table.
+type tableFile struct {
+	num  uint64
+	info tableInfo
+	t    *table
+}
+
+// Flush writes the memtable to a new L0 table.
+func (db *DB) Flush() error { panic("not implemented") }
 
 // Open opens (or creates) the engine in dir and recovers it from its WAL.
 func Open(fs vfs.FS, dir string, opts Options) (*DB, error) {
@@ -123,6 +134,7 @@ type internalIter interface {
 	value() []byte
 	next()
 	seekGE(ukey []byte)
+	err() error // a read or checksum error that ended the iteration
 }
 
 // Iterator walks live keys in order: for each user key it shows the newest

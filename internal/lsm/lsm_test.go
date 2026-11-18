@@ -212,6 +212,12 @@ func TestDeleteAndSeek(t *testing.T) {
 // Apply returned, possibly plus the one that failed. In no-sync mode it is
 // the model after some prefix of the applied batches.
 func crashSequence(t *testing.T, seed uint64, opts Options) {
+	crashSequenceN(t, seed, opts, 15, 30)
+}
+
+// crashSequenceN is crashSequence with up to batches batches per round and
+// a crash point within the first window filesystem operations.
+func crashSequenceN(t *testing.T, seed uint64, opts Options, batches, window int) {
 	rng := rand.New(rand.NewPCG(seed, 3))
 	fs := newFS(seed)
 	var history []map[string]string // history[i] = state after i batches
@@ -237,8 +243,8 @@ func crashSequence(t *testing.T, seed uint64, opts Options) {
 		history = history[:match+1]
 		durable = match
 
-		fs.CrashAfter(rng.IntN(30))
-		for i := 0; i < 15; i++ {
+		fs.CrashAfter(rng.IntN(window))
+		for i := 0; i < batches; i++ {
 			b, next := randomBatch(rng, history[len(history)-1], 20, 1+rng.IntN(5))
 			err := db.Apply(b)
 			history = append(history, next) // it may have landed even on error
