@@ -1,0 +1,37 @@
+name: nightly
+
+# Tier 2: real processes under faults (M12). Too slow for every push.
+on:
+  schedule:
+    - cron: "17 21 * * *" # 02:47 IST
+  workflow_dispatch:
+
+jobs:
+  chaos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+      - name: Chaos tests (proxy, restart storm, paused leader, artifacts)
+        run: go test -count=1 -timeout 20m ./internal/chaos/
+      - name: 20 chaos runs, 45 s each
+        run: go run ./cmd/quorum-chaos --runs 20 --out chaos.jsonl --artifacts out/chaos
+      - name: Planted bugs must be caught on real processes
+        run: |
+          for b in B01 B03 B09; do
+            go run ./cmd/quorum-chaos --runs 20 --bug $b --stop-on-fail --duration 30s --quiet 5s \
+              --out bugs.jsonl --artifacts out/bugs-$b
+          done
+      - name: Keep the evidence of a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-artifacts
+          path: |
+            out/
+            chaos.jsonl
+            bugs.jsonl
+          retention-days: 14

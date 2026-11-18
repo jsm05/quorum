@@ -7,7 +7,9 @@
 //	quorum-chaos --runs 20 --bug B01        # a planted bug must be caught
 //
 // Run r uses 5 nodes when r mod 10 is 7, 8 or 9, else 3 (70/30). A failing
-// run keeps its directory under --artifacts.
+// run keeps its directory under --artifacts. Exit status 1 if any run
+// failed, or, with --bug, if no run caught the bug. Run it from the
+// repository root (it builds quorumd with go build).
 package main
 
 import (
@@ -94,5 +96,13 @@ func run(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "%d runs in %v: Ok %d, Illegal %d, Unknown %d, Stuck %d; %d definite operations, %d unknown outcomes\n",
 		counts["Ok"]+counts["Illegal"]+counts["Unknown"]+counts["Stuck"], time.Since(start).Round(time.Second),
 		counts["Ok"], counts["Illegal"], counts["Unknown"], counts["Stuck"], ops, unknown)
+	// Exit status for CI: with a planted bug the harness must have caught
+	// it; without one every run must have passed.
+	switch {
+	case *bug != "" && counts["Illegal"] == 0:
+		return fmt.Errorf("planted bug %s was not caught", *bug)
+	case *bug == "" && counts["Ok"] != *runs:
+		return fmt.Errorf("%d of %d runs failed", *runs-counts["Ok"], *runs)
+	}
 	return nil
 }

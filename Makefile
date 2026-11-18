@@ -9,7 +9,7 @@ SYSTEM  ?= toy-single
 PROFILE ?= net
 NODES   ?= 3
 
-.PHONY: cluster cluster-stop cluster-wipe test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results bugs bugs-results
+.PHONY: chaos cluster cluster-stop cluster-wipe test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results bugs bugs-results
 
 ## test: unit, table and model tests with the race detector
 test:
@@ -68,3 +68,8 @@ cluster-stop:
 ## cluster-wipe: stop the local nodes and delete ./data
 cluster-wipe:
 	./scripts/cluster.sh wipe
+
+## chaos: real-process fault runs (RUNS=20, 45 s each); failing runs keep out/chaos/run-N
+RUNS ?= 20
+chaos:
+	$(GO) run ./cmd/quorum-chaos --runs $(RUNS) --out out/chaos.jsonl --artifacts out/chaos
