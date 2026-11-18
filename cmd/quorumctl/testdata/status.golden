@@ -1,0 +1,8 @@
+$ quorumctl status
+exit 0
+--- stdout
+ADDR ID ROLE TERM LEADER COMMIT APPLIED STATE
+ADDR 1 Leader 3 1 42 42 00000000deadbeef
+--- stderr
+--- requests
+/status null

@@ -1,0 +1,8 @@
+$ quorumctl put --key acct#1 --item {"balance": 100} --if attribute_not_exists(balance)
+exit 3
+--- stdout
+--- stderr
+ConditionalCheckFailed: the condition did not hold; nothing changed
+--- requests
+/v1/RegisterSession {}
+/v1/PutItem {"Condition":{"NotExists":"balance"},"Item":{"balance":{"N":"100"}},"Key":"acct#1","Seq":1,"Session":7}

@@ -9,7 +9,7 @@ SYSTEM  ?= toy-single
 PROFILE ?= net
 NODES   ?= 3
 
-.PHONY: test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results bugs bugs-results
+.PHONY: cluster cluster-stop cluster-wipe test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results bugs bugs-results
 
 ## test: unit, table and model tests with the race detector
 test:
@@ -56,3 +56,15 @@ bugs:
 bugs-results:
 	QUORUM_WRITE_RESULTS=1 QUORUM_COMMIT=$$(git rev-parse --short HEAD) $(GO) test -tags quorum_bugs -count=1 -run TestPlantedBugs ./internal/raftsim/
 	QUORUM_ENGINE=lsm QUORUM_WRITE_RESULTS=1 QUORUM_COMMIT=$$(git rev-parse --short HEAD) $(GO) test -tags quorum_bugs -count=1 -timeout 60m -run TestPlantedBugs ./internal/raftsim/
+
+## cluster: build and start 3 local nodes (HTTP 7001-7003, data in ./data)
+cluster:
+	./scripts/cluster.sh start
+
+## cluster-stop: stop the local nodes (data is kept)
+cluster-stop:
+	./scripts/cluster.sh stop
+
+## cluster-wipe: stop the local nodes and delete ./data
+cluster-wipe:
+	./scripts/cluster.sh wipe

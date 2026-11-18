@@ -1,0 +1,8 @@
+$ quorumctl update --key acct#1 --add balance=-80 --set note="rent" --remove tmp --if balance >= 80
+exit 0
+--- stdout
+{"balance":20}
+--- stderr
+--- requests
+/v1/RegisterSession {}
+/v1/UpdateItem {"Condition":{"Cmp":{"Attr":"balance","Op":"\u003e=","Value":{"N":"80"}}},"Key":"acct#1","ReturnValues":"ALL_NEW","Seq":1,"Session":7,"Update":{"Add":{"balance":{"N":"-80"}},"Remove":["tmp"],"Set":{"note":{"S":"rent"}}}}

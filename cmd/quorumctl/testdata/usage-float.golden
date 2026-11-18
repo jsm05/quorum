@@ -1,0 +1,7 @@
+$ quorumctl put --key a --item {"x": 1.5}
+exit 2
+--- stdout
+--- stderr
+quorumctl put: --item: x: 1.5 is not a 64-bit integer (no floats: money is in minor units)
+--- requests
+

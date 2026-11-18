@@ -1,0 +1,7 @@
+$ quorumctl put --key a --item {"x": 1} --if balance >=
+exit 2
+--- stdout
+--- stderr
+quorumctl put: condition: at column 11: expected a number, string or boolean, found end of input
+--- requests
+

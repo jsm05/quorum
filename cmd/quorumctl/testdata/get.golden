@@ -1,0 +1,7 @@
+$ quorumctl get --key acct#1
+exit 0
+--- stdout
+{"balance":100,"owner":"ann","vip":true}
+--- stderr
+--- requests
+/v1/GetItem {"Key":"acct#1"}

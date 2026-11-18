@@ -1,0 +1,9 @@
+$ quorumctl frobnicate
+exit 2
+--- stdout
+--- stderr
+quorumctl: unknown command "frobnicate"
+usage: quorumctl [--addrs a,b,c] [--timeout 10s] <command> [flags]
+commands: status, put, get, update, delete
+--- requests
+

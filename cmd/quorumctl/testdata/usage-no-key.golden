@@ -1,0 +1,7 @@
+$ quorumctl get
+exit 2
+--- stdout
+--- stderr
+quorumctl get: --key is required
+--- requests
+

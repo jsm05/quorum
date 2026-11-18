@@ -1,0 +1,7 @@
+$ quorumctl get --key nope
+exit 0
+--- stdout
+not found
+--- stderr
+--- requests
+/v1/GetItem {"Key":"nope"}

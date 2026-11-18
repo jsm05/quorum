@@ -1,0 +1,8 @@
+$ quorumctl delete --key acct#1
+exit 0
+--- stdout
+OK
+--- stderr
+--- requests
+/v1/RegisterSession {}
+/v1/DeleteItem {"Key":"acct#1","Seq":1,"Session":7}

@@ -1,0 +1,8 @@
+$ quorumctl put --key acct#1 --item {"balance": 100, "owner": "ann", "vip": true}
+exit 0
+--- stdout
+OK
+--- stderr
+--- requests
+/v1/RegisterSession {}
+/v1/PutItem {"Item":{"balance":{"N":"100"},"owner":{"S":"ann"},"vip":{"BOOL":true}},"Key":"acct#1","Seq":1,"Session":7}
