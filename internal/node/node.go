@@ -124,6 +124,7 @@ type Node struct {
 	reads     map[uint64]*readWaiter
 	readCtx   uint64
 
+	holding    bool           // inside Batch: Readys wait until it ends
 	persisting bool           // a Ready is written and waiting for PersistDone
 	dead       bool           // a storage error happened; the node does nothing more
 	synced     raft.HardState // last hard state known durable
@@ -285,6 +286,9 @@ func sortedKeys(m map[uint64]*readWaiter) []uint64 {
 
 // drain handles Readys until Raft has none, or one is waiting on the disk.
 func (n *Node) drain() {
+	if n.holding {
+		return
+	}
 	for !n.dead && !n.persisting && n.raft.HasReady() {
 		rd := n.raft.Ready()
 		rd = n.sendEarly(rd)
@@ -509,6 +513,24 @@ func (n *Node) sendEarly(rd raft.Ready) raft.Ready {
 func (n *Node) die(err error) {
 	n.dead = true
 	n.env.Logf("fatal: %v", err)
+}
+
+// Batch runs fn, then handles the resulting Readys once. Proposals made
+// inside fn share one WAL write and one fsync: this is group commit. The
+// server calls it with every client request that queued while the last
+// fsync was running.
+func (n *Node) Batch(fn func()) {
+	n.holding = true
+	fn()
+	n.holding = false
+	n.drain()
+}
+
+// Close stops the node and closes its WAL and state machine. The caller
+// must make sure nothing else calls into the node afterwards.
+func (n *Node) Close() error {
+	n.dead = true
+	return errors.Join(n.wal.Close(), n.sm.Close())
 }
 
 // Status returns Raft's status.

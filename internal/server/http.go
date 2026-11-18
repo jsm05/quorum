@@ -1,0 +1,210 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/jsm05/quorum/internal/api"
+	"github.com/jsm05/quorum/internal/kv"
+	"github.com/jsm05/quorum/internal/raft"
+)
+
+// request is a client request waiting for the loop.
+type request struct {
+	read bool
+	key  string
+	data []byte
+	done chan reply // buffered: the loop never blocks on it
+}
+
+type reply struct {
+	res       kv.Result
+	err       error
+	notLeader bool
+	leader    raft.ID
+}
+
+// handle starts a request on the loop goroutine. Its reply arrives later,
+// from the node's callback, also on the loop goroutine.
+func (s *Server) handle(r *request) {
+	cb := func(res kv.Result, err error) { r.done <- reply{res: res, err: err} }
+	var err error
+	if r.read {
+		err = s.node.Read(r.key, cb)
+	} else {
+		err = s.node.Propose(r.data, cb)
+	}
+	if errors.Is(err, raft.ErrNotLeader) {
+		r.done <- reply{notLeader: true, leader: s.node.Status().Lead}
+	} else if err != nil {
+		r.done <- reply{err: err}
+	}
+}
+
+const maxBody = 1 << 20
+
+// Handler returns the HTTP API.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/RegisterSession", func(w http.ResponseWriter, r *http.Request) {
+		s.serveWrite(w, r, "RegisterSession", func(*api.WriteRequest) (kv.Command, error) {
+			return kv.Command{Kind: kv.CmdRegister}, nil
+		})
+	})
+	for path, kind := range map[string]kv.CmdKind{"PutItem": kv.CmdPut, "UpdateItem": kv.CmdUpdate, "DeleteItem": kv.CmdDelete} {
+		mux.HandleFunc("POST /v1/"+path, func(w http.ResponseWriter, r *http.Request) {
+			s.serveWrite(w, r, path, func(req *api.WriteRequest) (kv.Command, error) { return req.Command(kind) })
+		})
+	}
+	mux.HandleFunc("POST /v1/GetItem", s.serveGet)
+	mux.HandleFunc("GET /status", s.serveStatus)
+	mux.HandleFunc("GET /metrics", s.serveMetrics)
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) fail(w http.ResponseWriter, op string, code int, errCode, msg string) {
+	s.m.request(op, code)
+	writeJSON(w, code, api.Response{Error: errCode, Message: msg})
+}
+
+func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, op string, build func(*api.WriteRequest) (kv.Command, error)) {
+	start := time.Now()
+	var req api.WriteRequest
+	if err := decodeBody(r, &req); err != nil {
+		s.fail(w, op, http.StatusBadRequest, api.ErrValidation, err.Error())
+		return
+	}
+	cmd, err := build(&req)
+	if err != nil {
+		s.fail(w, op, http.StatusBadRequest, api.ErrValidation, err.Error())
+		return
+	}
+	s.submit(w, r, op, start, &request{data: kv.Encode(cmd), done: make(chan reply, 1)})
+}
+
+func (s *Server) serveGet(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	var req api.GetRequest
+	if err := decodeBody(r, &req); err != nil || req.Key == "" {
+		msg := "Key is required"
+		if err != nil {
+			msg = err.Error()
+		}
+		s.fail(w, "GetItem", http.StatusBadRequest, api.ErrValidation, msg)
+		return
+	}
+	s.submit(w, r, "GetItem", start, &request{read: true, key: req.Key, done: make(chan reply, 1)})
+}
+
+func decodeBody(r *http.Request, v any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("bad request body: %w", err)
+	}
+	return nil
+}
+
+// submit queues a request for the loop and writes its reply. A full queue
+// answers 429 at once: queueing without bound would only turn overload
+// into timeouts and memory growth (DESIGN 8.5 backpressure).
+func (s *Server) submit(w http.ResponseWriter, r *http.Request, op string, start time.Time, req *request) {
+	select {
+	case s.reqs <- req:
+	default:
+		s.m.throttled.Add(1)
+		s.fail(w, op, http.StatusTooManyRequests, api.ErrThrottled, "proposal queue full")
+		return
+	}
+	timer := time.NewTimer(s.cfg.RequestTimeout)
+	defer timer.Stop()
+	var rep reply
+	select {
+	case rep = <-req.done:
+	case <-timer.C:
+		s.fail(w, op, http.StatusServiceUnavailable, api.ErrUnavailable, "timed out; the outcome is unknown, retry with the same session and seq")
+		return
+	case <-r.Context().Done():
+		s.m.request(op, 499)
+		return
+	case <-s.ctx.Done():
+		s.fail(w, op, http.StatusServiceUnavailable, api.ErrUnavailable, "server shutting down")
+		return
+	}
+	switch {
+	case rep.notLeader:
+		s.m.request(op, http.StatusMisdirectedRequest)
+		resp := api.Response{Error: api.ErrNotLeader, Message: "not the leader"}
+		if rep.leader != raft.None {
+			resp.LeaderAddr = s.cfg.APIs[rep.leader]
+		}
+		writeJSON(w, http.StatusMisdirectedRequest, resp)
+		return
+	case rep.err != nil:
+		s.fail(w, op, http.StatusServiceUnavailable, api.ErrUnavailable, rep.err.Error())
+		return
+	}
+	code, resp := resultResponse(rep.res)
+	s.m.request(op, code)
+	if code == http.StatusOK && !req.read {
+		s.m.writeLatency.observe(time.Since(start).Seconds())
+	}
+	writeJSON(w, code, resp)
+}
+
+func resultResponse(r kv.Result) (int, api.Response) {
+	switch r.Status {
+	case kv.StatusOK:
+		return http.StatusOK, api.Response{Item: api.ItemFromKV(r.Item), Found: r.Found, Session: r.Session}
+	case kv.StatusConditionFailed:
+		return http.StatusConflict, api.Response{Error: api.ErrCondition, Message: "the condition did not hold"}
+	case kv.StatusSessionExpired:
+		return http.StatusGone, api.Response{Error: api.ErrSessionExpiry, Message: "unknown or evicted session; open a new one"}
+	case kv.StatusStale:
+		return http.StatusBadRequest, api.Response{Error: api.ErrStale, Message: "seq is lower than the session's last"}
+	}
+	return http.StatusBadRequest, api.Response{Error: api.ErrValidation, Message: r.Err}
+}
+
+func (s *Server) status() (api.Status, error) {
+	var st api.Status
+	err := s.call(func() {
+		rs := s.node.Status()
+		st = api.Status{ID: int(rs.ID), Role: rs.Role.String(), Term: rs.Term, Leader: int(rs.Lead),
+			Commit: rs.Commit, Applied: rs.Applied, LastIndex: rs.LastIndex, SnapIndex: rs.SnapIndex,
+			StateHash: fmt.Sprintf("%016x", s.node.StateHash())}
+		if rs.Lead != raft.None {
+			st.LeaderAddr = s.cfg.APIs[rs.Lead]
+		}
+	})
+	return st, err
+}
+
+func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
+	st, err := s.status()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, api.Response{Error: api.ErrUnavailable, Message: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
+	st, err := s.status()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	s.m.write(w, st, s.tr.Stats())
+}
