@@ -321,8 +321,8 @@ func TestCrashDuringRestore(t *testing.T) {
 func TestSessionsSurviveReopen(t *testing.T) {
 	for seed := uint64(1); seed <= 100; seed++ {
 		fs := newCrashFS(seed)
-		sm, mem, g := buildLsm(t, fs, seed, 400)
-		sm = reopenAfterCrash(t, fs, seed%2 == 0, fmt.Sprintf("seed %d", seed))
+		_, mem, g := buildLsm(t, fs, seed, 400) // checkpointed, then the open engine is lost in the crash
+		sm := reopenAfterCrash(t, fs, seed%2 == 0, fmt.Sprintf("seed %d", seed))
 		got, err := sm.Snapshot()
 		mustT(t, err)
 		if string(got) != string(mem.Snapshot()) {
