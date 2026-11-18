@@ -101,6 +101,15 @@ func appendRecord(buf []byte, r Record) []byte {
 	return append(buf, r.Data...)
 }
 
+// EncodeRecord appends r in the WAL's on-disk framing (length, CRC32C,
+// type, payload). The LSM manifest uses the same framing.
+func EncodeRecord(buf []byte, r Record) []byte { return appendRecord(buf, r) }
+
+// DecodeRecord reads one framed record from the start of b. It returns the
+// record, its encoded length, and false if b does not start with a whole,
+// valid record.
+func DecodeRecord(b []byte, maxRecord int) (Record, int, bool) { return decodeRecord(b, maxRecord) }
+
 // decodeRecord reads one record from the start of b. It returns the record,
 // its encoded length, and false if b does not start with a whole, valid
 // record.
