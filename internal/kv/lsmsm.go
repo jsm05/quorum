@@ -472,8 +472,19 @@ func (s *LsmSM) Restore(term uint64, data []byte) error {
 	return s.removeOtherEngines()
 }
 
-// Close closes the engine.
-func (s *LsmSM) Close() error { return s.db.Close() }
+// Close closes the engine. Without an engine WAL it flushes first, so a
+// clean shutdown keeps everything applied (a crash relies on Raft's log).
+func (s *LsmSM) Close() error {
+	var err error
+	if s.opts.DisableWAL && s.err == nil {
+		err = s.db.Flush()
+	}
+	return errors.Join(err, s.db.Close())
+}
 
 // EngineMetrics returns the LSM engine's counters since it was opened.
 func (s *LsmSM) EngineMetrics() lsm.Metrics { return s.db.Metrics() }
+
+// SpaceAmp returns the engine's table bytes per byte of live data (it
+// scans the whole engine).
+func (s *LsmSM) SpaceAmp() (float64, error) { return s.db.SpaceAmp() }

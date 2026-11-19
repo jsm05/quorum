@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +26,8 @@ import (
 
 	"github.com/jsm05/quorum/client"
 	"github.com/jsm05/quorum/internal/bench"
+	"github.com/jsm05/quorum/internal/lsm"
+	"github.com/jsm05/quorum/internal/server"
 )
 
 func main() {
@@ -52,6 +55,26 @@ func run(args []string, stdout io.Writer) error {
 		return json.NewEncoder(stdout).Encode(r)
 	case "suite":
 		return suite(args[1:], stdout)
+	case "lsm":
+		fs := flag.NewFlagSet("lsm", flag.ContinueOnError)
+		keys := fs.Int("keys", 1000000, "keys to load")
+		value := fs.Int("value", 100, "value bytes")
+		out := fs.String("out", "", "write the JSON result here")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		dir, err := os.MkdirTemp("", "quorum-lsm")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		r, err := bench.EngineBench(dir, *keys, *value)
+		if err != nil {
+			return err
+		}
+		return writeResult(*out, stdout, r)
+	case "recovery":
+		return recovery(args[1:], stdout)
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }
@@ -71,6 +94,18 @@ type Suite struct {
 	Peak     Peak                 `json:"peak"`
 	Open     []OpenRun            `json:"open"`
 	Profile  string               `json:"profile,omitempty"`
+	Engine   *EngineDelta         `json:"leader_engine,omitempty"`
+}
+
+// EngineDelta is the leader engine's work during the suite's runs
+// (after the preload): EVAL 7 write and space amplification under W1.
+type EngineDelta struct {
+	UserBytes     int64   `json:"user_bytes"`
+	WrittenBytes  int64   `json:"written_bytes"` // WAL + flushes + compactions
+	WriteAmp      float64 `json:"write_amp"`
+	SpaceAmp      float64 `json:"space_amp_at_end"`
+	FilesPerLevel []int   `json:"files_per_level_at_end"`
+	Seconds       float64 `json:"seconds"`
 }
 
 // Peak is the best closed-loop point with an error rate under 0.1%.
@@ -164,6 +199,8 @@ func suite(args []string, stdout io.Writer) error {
 		}
 		counts = append(counts, n)
 	}
+	engineStart, _ := engineReport(c)
+	engineT0 := time.Now()
 	maxWorkers := max(slices.Max(counts), *workers)
 	w, err := bench.NewWorkload(ctx, *workload, cl, maxWorkers, keys, 1)
 	if err != nil {
@@ -236,6 +273,17 @@ func suite(args []string, stdout io.Writer) error {
 			s.Open = append(s.Open, o)
 		}
 	}
+	if end, err := engineReport(c); err == nil && engineStart != nil {
+		w := func(m lsm.Metrics) int64 { return m.WALBytes + m.FlushBytes + m.CompactionBytes }
+		d := &EngineDelta{UserBytes: end.Metrics.UserBytes - engineStart.Metrics.UserBytes,
+			WrittenBytes: w(end.Metrics) - w(engineStart.Metrics), SpaceAmp: end.SpaceAmp,
+			FilesPerLevel: end.Metrics.FilesPerLevel[:], Seconds: time.Since(engineT0).Seconds()}
+		if d.UserBytes > 0 {
+			d.WriteAmp = float64(d.WrittenBytes) / float64(d.UserBytes)
+		}
+		s.Engine = d
+		logf("leader engine during the runs: write amp %.2f, space amp %.2f, files per level %v", d.WriteAmp, d.SpaceAmp, d.FilesPerLevel)
+	}
 	b, _ := json.Marshal(s)
 	if *out != "" {
 		f, err := os.OpenFile(*out, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -246,4 +294,133 @@ func suite(args []string, stdout io.Writer) error {
 		fmt.Fprintln(f, string(b))
 	}
 	return nil
+}
+
+func writeResult(out string, stdout io.Writer, v any) error {
+	b, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, string(b))
+	if out != "" {
+		return os.WriteFile(out, append(b, '\n'), 0o644)
+	}
+	return nil
+}
+
+// Recovery is EVAL 7's recovery and snapshot-transfer measurements.
+type Recovery struct {
+	Rig             bench.Rig `json:"rig"`
+	Items           int       `json:"items"`
+	Flags           string    `json:"flags"`
+	DataBytes       int64     `json:"data_bytes_per_node"`
+	RestartSeconds  float64   `json:"restart_seconds"`  // kill -9 a follower, start, caught up
+	SnapshotSeconds float64   `json:"snapshot_seconds"` // empty follower, start, caught up through InstallSnapshot
+	SnapIndex       uint64    `json:"snap_index_installed"`
+}
+
+func dirSize(dir string) int64 {
+	var n int64
+	filepath.Walk(dir, func(_ string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() {
+			n += fi.Size()
+		}
+		return nil
+	})
+	return n
+}
+
+func recovery(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("recovery", flag.ContinueOnError)
+	items := fs.Int("items", 200000, "items of 1 KB to load before the measurements")
+	extra := fs.String("flags", "", "extra quorumd flags")
+	bin := fs.String("bin", "", "prebuilt quorumd")
+	out := fs.String("out", "", "write the JSON result here")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp("", "quorum-recovery")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	rig, err := bench.CaptureRig(work)
+	if err != nil {
+		return err
+	}
+	flags := append(strings.Fields(*extra), "--inject-peer-delay=500us", "--snapshot-threshold=10000")
+	if *bin == "" {
+		*bin = filepath.Join(work, "quorumd")
+		if b, err := exec.Command("go", "build", "-o", *bin, "./cmd/quorumd").CombinedOutput(); err != nil {
+			return fmt.Errorf("go build: %v\n%s", err, b)
+		}
+	}
+	c, err := bench.StartCluster(*bin, work, 3, flags)
+	if err != nil {
+		return err
+	}
+	defer c.Stop()
+	ctx := context.Background()
+	cl := client.New(c.APIs, client.Options{Deadline: 10 * time.Second})
+	start := time.Now()
+	if err := bench.Preload(ctx, cl, *items, 64); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "loaded %d items in %v\n", *items, time.Since(start).Round(time.Second))
+	lead, err := c.Leader(5 * time.Second)
+	if err != nil {
+		return err
+	}
+	f := (lead + 1) % 3
+	r := Recovery{Rig: rig, Items: *items, Flags: strings.Join(flags, " "), DataBytes: dirSize(c.DataDir(f))}
+	caughtUp := func() (float64, uint64, error) {
+		t0 := time.Now()
+		for time.Since(t0) < 10*time.Minute {
+			ls, err1 := c.Status(lead)
+			fst, err2 := c.Status(f)
+			if err1 == nil && err2 == nil && fst.Applied >= ls.Commit && ls.Commit > 0 {
+				return time.Since(t0).Seconds(), fst.SnapIndex, nil
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return 0, 0, fmt.Errorf("follower %d did not catch up in 10 minutes", f+1)
+	}
+	c.Kill(f)
+	if err := c.Start(f); err != nil {
+		return err
+	}
+	if r.RestartSeconds, _, err = caughtUp(); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "restart of follower %d with %d MB: ready in %.2f s\n", f+1, r.DataBytes>>20, r.RestartSeconds)
+	c.Kill(f)
+	if err := os.RemoveAll(c.DataDir(f)); err != nil {
+		return err
+	}
+	if err := c.Start(f); err != nil {
+		return err
+	}
+	if r.SnapshotSeconds, r.SnapIndex, err = caughtUp(); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "empty follower %d caught up through InstallSnapshot (index %d) in %.2f s\n", f+1, r.SnapIndex, r.SnapshotSeconds)
+	return writeResult(*out, stdout, r)
+}
+
+// engineReport fetches the leader's /debug/engine (nil if not an LSM).
+func engineReport(c *bench.Cluster) (*server.EngineReport, error) {
+	lead, err := c.Leader(5 * time.Second)
+	if err != nil {
+		return nil, err
+	}
+	res, err := http.Get("http://" + c.APIs[lead] + "/debug/engine")
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil, fmt.Errorf("debug/engine: %s", res.Status)
+	}
+	var rep server.EngineReport
+	return &rep, json.NewDecoder(res.Body).Decode(&rep)
 }

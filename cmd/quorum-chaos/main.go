@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jsm05/quorum/internal/chaos"
@@ -44,6 +45,8 @@ func run(args []string, stdout io.Writer) error {
 	artifacts := fs.String("artifacts", "out/chaos", "directory for run directories")
 	keep := fs.Bool("keep", false, "keep every run's directory, not just failing ones")
 	bin := fs.String("bin", "", "prebuilt quorumd (default: build one)")
+	failover := fs.Int("failover", 0, "instead of chaos runs: the failover benchmark with this many leader kills (EVAL 6)")
+	nodeFlags := fs.String("node-flags", "--inject-peer-delay=500us", "extra quorumd flags for the failover benchmark")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -56,6 +59,9 @@ func run(args []string, stdout io.Writer) error {
 		if *bin, err = chaos.Build(tmp, *bug != ""); err != nil {
 			return err
 		}
+	}
+	if *failover > 0 {
+		return runFailover(*bin, *artifacts, *failover, strings.Fields(*nodeFlags), *out, stdout)
 	}
 	var jsonOut io.Writer = io.Discard
 	if *out != "" {
@@ -104,5 +110,41 @@ func run(args []string, stdout io.Writer) error {
 	case *bug == "" && counts["Ok"] != *runs:
 		return fmt.Errorf("%d of %d runs failed", *runs-counts["Ok"], *runs)
 	}
+	return nil
+}
+
+func runFailover(bin, dir string, trials int, flags []string, out string, stdout io.Writer) error {
+	res, err := chaos.Failover(chaos.FailoverConfig{Bin: bin, Dir: filepath.Join(dir, "failover"), Trials: trials, Extra: flags, Seed: 1,
+		Log: func(f string, a ...any) { fmt.Fprintf(stdout, f+"\n", a...) }})
+	if out != "" {
+		f, ferr := os.Create(out)
+		if ferr != nil {
+			return ferr
+		}
+		for _, t := range res {
+			b, _ := json.Marshal(t)
+			fmt.Fprintln(f, string(b))
+		}
+		f.Close()
+	}
+	if err != nil {
+		return err
+	}
+	col := func(get func(chaos.Trial) float64) []float64 {
+		var xs []float64
+		for _, t := range res {
+			xs = append(xs, get(t))
+		}
+		return xs
+	}
+	fo := col(func(t chaos.Trial) float64 { return t.FailoverMS })
+	split := 0
+	for _, t := range res {
+		if t.ExtraTerms > 0 {
+			split++
+		}
+	}
+	fmt.Fprintf(stdout, "failover over %d kills: p50 %.0f ms, p95 %.0f, p99 %.0f, max %.0f; elections needing more than one term: %d\n",
+		len(res), chaos.Percentile(fo, .5), chaos.Percentile(fo, .95), chaos.Percentile(fo, .99), chaos.Percentile(fo, 1), split)
 	return nil
 }

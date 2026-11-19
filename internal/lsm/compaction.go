@@ -659,6 +659,7 @@ type Metrics struct {
 	BytesPerLevel   [numLevels]int64
 	TablesProbed    int64 // tables a point read had to look at (key range matched)
 	BloomSkips      int64 // of those, answered "absent" by the bloom filter
+	BlockReads      int64 // data blocks point reads read
 	LastReadTables  int   // tables the most recent point read looked at
 }
 

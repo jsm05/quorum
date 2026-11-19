@@ -22,7 +22,10 @@ type Options struct {
 	// replay what was lost from their own log (the Raft state machine,
 	// ablation A3), and that call Flush before relying on durability.
 	DisableWAL bool
-	WAL        wal.Options
+	// IgnoreBloom reads data blocks without asking the bloom filters
+	// first. Measurement only (EVAL 7, bloom benefit).
+	IgnoreBloom bool
+	WAL         wal.Options
 
 	L0CompactionTrigger int   // compact L0 at this many files [4]
 	L0StopWrites        int   // refuse writes at this many L0 files [12]
@@ -505,10 +508,11 @@ func (db *DB) probe(tf *tableFile, key []byte, readSeq uint64) ([]byte, Kind, bo
 	}
 	db.m.LastReadTables++
 	db.m.TablesProbed++
-	if !tf.t.filter.mayContain(key) {
+	if !db.opts.IgnoreBloom && !tf.t.filter.mayContain(key) {
 		db.m.BloomSkips++
 		return nil, 0, false, nil
 	}
+	db.m.BlockReads++
 	return tf.t.lookup(key, readSeq)
 }
 

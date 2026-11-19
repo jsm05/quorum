@@ -11,6 +11,7 @@ import (
 	"github.com/jsm05/quorum/internal/api"
 	"github.com/jsm05/quorum/internal/bugs"
 	"github.com/jsm05/quorum/internal/kv"
+	"github.com/jsm05/quorum/internal/lsm"
 	"github.com/jsm05/quorum/internal/raft"
 )
 
@@ -112,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/GetItem", s.serveGet)
 	mux.HandleFunc("GET /status", s.serveStatus)
 	mux.HandleFunc("GET /metrics", s.serveMetrics)
+	mux.HandleFunc("GET /debug/engine", s.serveEngine)
 	return mux
 }
 
@@ -257,4 +259,42 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	s.m.write(w, st, s.tr.Stats())
+}
+
+// EngineReport is the body of GET /debug/engine: the LSM engine's counters
+// and its space amplification (EVAL 7). The scan makes it expensive.
+type EngineReport struct {
+	Metrics  lsm.Metrics `json:"metrics"`
+	SpaceAmp float64     `json:"space_amp"`
+	WriteAmp float64     `json:"write_amp"`
+}
+
+func (s *Server) serveEngine(w http.ResponseWriter, r *http.Request) {
+	type engine interface {
+		EngineMetrics() lsm.Metrics
+		SpaceAmp() (float64, error)
+	}
+	var rep EngineReport
+	var err error
+	ok := false
+	if cerr := s.call(func() {
+		e, isLSM := s.node.SM().(engine)
+		if !isLSM {
+			return
+		}
+		ok = true
+		rep.Metrics = e.EngineMetrics()
+		rep.WriteAmp = rep.Metrics.WriteAmp()
+		rep.SpaceAmp, err = e.SpaceAmp()
+	}); cerr != nil {
+		err = cerr
+	}
+	switch {
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case !ok:
+		http.Error(w, "not an LSM engine", http.StatusNotFound)
+	default:
+		writeJSON(w, http.StatusOK, rep)
+	}
 }

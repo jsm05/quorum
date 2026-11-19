@@ -23,6 +23,7 @@ type cluster struct {
 	dir   string
 	env   []string
 	ids   []raft.ID
+	extra []string           // more quorumd flags for every node
 	peer  map[raft.ID]string // real peer listen address
 	api   map[raft.ID]string
 	links map[[2]raft.ID]*Link // (from, to)
@@ -105,8 +106,8 @@ func (c *cluster) args(id raft.ID) []string {
 		peers = append(peers, fmt.Sprintf("%d=%s", j, addr))
 		apis = append(apis, fmt.Sprintf("%d=%s", j, c.api[j]))
 	}
-	return []string{"--id", fmt.Sprint(int(id)), "--peers", strings.Join(peers, ","), "--api", strings.Join(apis, ","),
-		"--data", filepath.Join(c.dir, fmt.Sprintf("node%d", id)), "--log-level", "info"}
+	return append([]string{"--id", fmt.Sprint(int(id)), "--peers", strings.Join(peers, ","), "--api", strings.Join(apis, ","),
+		"--data", filepath.Join(c.dir, fmt.Sprintf("node%d", id)), "--log-level", "info"}, c.extra...)
 }
 
 // start launches node id (again), appending to its log.

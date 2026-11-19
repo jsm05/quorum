@@ -12,9 +12,23 @@ import (
 
 const smDir = "sm"
 
-// tinyLSM makes the engine flush and compact every few KiB.
+// tinyLSM makes the engine flush and compact every few KiB. noWAL turns
+// the engine's WAL off (ablation A3) for the tests that rerun with it.
 func tinyLSM() lsm.Options {
-	return lsm.Options{MemtableSize: 2048, L0CompactionTrigger: 2, BaseLevelSize: 1024, TableSize: 1024}
+	return lsm.Options{MemtableSize: 2048, L0CompactionTrigger: 2, BaseLevelSize: 1024, TableSize: 1024, DisableWAL: noWAL}
+}
+
+var noWAL bool
+
+// The crash, restore and session tests again with the engine's WAL off:
+// the Raft log is the only WAL and checkpoints flush the memtable.
+func TestWithoutEngineWAL(t *testing.T) {
+	noWAL = true
+	defer func() { noWAL = false }()
+	t.Run("crash during apply", TestCrashDuringApplyBatch)
+	t.Run("crash during restore", TestCrashDuringRestore)
+	t.Run("sessions survive reopen", TestSessionsSurviveReopen)
+	t.Run("matches MemSM", TestLsmSMMatchesMemSM)
 }
 
 func newCrashFS(seed uint64) *vfs.CrashFS { return vfs.NewCrashFS(rand.New(rand.NewPCG(seed, 77))) }
