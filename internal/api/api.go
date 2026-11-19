@@ -110,7 +110,7 @@ type Status struct {
 	Applied    uint64 `json:"Applied"`
 	LastIndex  uint64 `json:"LastIndex"`
 	SnapIndex  uint64 `json:"SnapIndex"`
-	StateHash  string `json:"StateHash"`
+	StateHash  string `json:"StateHash,omitempty"` // only with /status?hash=1
 }
 
 var errBadValue = errors.New("api: an attribute value needs exactly one of S, N, BOOL")

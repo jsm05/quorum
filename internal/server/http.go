@@ -228,13 +228,20 @@ func resultResponse(r kv.Result) (int, api.Response) {
 	return http.StatusBadRequest, api.Response{Error: api.ErrValidation, Message: r.Err}
 }
 
-func (s *Server) status() (api.Status, error) {
+// status reads the node's status on the loop. withHash adds the state
+// hash, which scans the whole state machine and so stalls the loop for as
+// long as that takes: only on request (/status?hash=1), never on the
+// paths that poll (M13 found /status polling under load stalling the loop
+// long enough to cause elections).
+func (s *Server) status(withHash bool) (api.Status, error) {
 	var st api.Status
 	err := s.call(func() {
 		rs := s.node.Status()
 		st = api.Status{ID: int(rs.ID), Role: rs.Role.String(), Term: rs.Term, Leader: int(rs.Lead),
-			Commit: rs.Commit, Applied: rs.Applied, LastIndex: rs.LastIndex, SnapIndex: rs.SnapIndex,
-			StateHash: fmt.Sprintf("%016x", s.node.StateHash())}
+			Commit: rs.Commit, Applied: rs.Applied, LastIndex: rs.LastIndex, SnapIndex: rs.SnapIndex}
+		if withHash {
+			st.StateHash = fmt.Sprintf("%016x", s.node.StateHash())
+		}
 		if rs.Lead != raft.None {
 			st.LeaderAddr = s.cfg.APIs[rs.Lead]
 		}
@@ -243,7 +250,7 @@ func (s *Server) status() (api.Status, error) {
 }
 
 func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
-	st, err := s.status()
+	st, err := s.status(r.URL.Query().Get("hash") == "1")
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, api.Response{Error: api.ErrUnavailable, Message: err.Error()})
 		return
@@ -252,7 +259,7 @@ func (s *Server) serveStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
-	st, err := s.status()
+	st, err := s.status(false)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return

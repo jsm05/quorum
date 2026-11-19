@@ -281,11 +281,21 @@ func (c *Client) NewSession(ctx context.Context) (*Session, error) {
 	return &Session{c: c, id: resp.Session}, nil
 }
 
-// Status asks one node for its status.
+// Status asks one node for its status (cheap: no state hash).
 func (c *Client) Status(ctx context.Context, addr string) (Status, error) {
+	return c.status(ctx, addr, "/status")
+}
+
+// StatusWithHash also asks for the state hash. The node scans its whole
+// state for it, so do not poll this under load.
+func (c *Client) StatusWithHash(ctx context.Context, addr string) (Status, error) {
+	return c.status(ctx, addr, "/status?hash=1")
+}
+
+func (c *Client) status(ctx context.Context, addr, path string) (Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.opts.AttemptTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, normalize(addr)+"/status", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, normalize(addr)+path, nil)
 	if err != nil {
 		return Status{}, err
 	}

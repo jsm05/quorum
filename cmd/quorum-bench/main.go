@@ -212,7 +212,7 @@ func suite(args []string, stdout io.Writer) error {
 			profDone := make(chan error, 1)
 			profiling := *profile != "" && n == slices.Max(counts) && r == 0
 			if profiling {
-				lead, _ := c.Leader(5 * time.Second)
+				lead, _ := c.Leader(60 * time.Second)
 				go func() {
 					time.Sleep(*warmup)
 					d := max(min(*measure-2*time.Second, 30*time.Second), time.Second)
@@ -244,7 +244,7 @@ func suite(args []string, stdout io.Writer) error {
 	logf("peak: %.0f ops/s at %d sessions", s.Peak.Median, s.Peak.Sessions)
 
 	if *loads != "" {
-		lead, err := c.Leader(5 * time.Second)
+		lead, err := c.Leader(60 * time.Second)
 		if err != nil {
 			return err
 		}
@@ -367,7 +367,7 @@ func recovery(args []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "loaded %d items in %v\n", *items, time.Since(start).Round(time.Second))
-	lead, err := c.Leader(5 * time.Second)
+	lead, err := c.Leader(60 * time.Second)
 	if err != nil {
 		return err
 	}
@@ -409,7 +409,7 @@ func recovery(args []string, stdout io.Writer) error {
 
 // engineReport fetches the leader's /debug/engine (nil if not an LSM).
 func engineReport(c *bench.Cluster) (*server.EngineReport, error) {
-	lead, err := c.Leader(5 * time.Second)
+	lead, err := c.Leader(60 * time.Second)
 	if err != nil {
 		return nil, err
 	}

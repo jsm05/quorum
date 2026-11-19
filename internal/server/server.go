@@ -79,7 +79,7 @@ func (e *env) Send(to raft.ID, m raft.Message) {
 func (e *env) FS() vfs.FS       { return e.fs }
 func (e *env) Rand() *rand.Rand { return e.rng }
 func (e *env) Logf(f string, a ...any) {
-	e.s.log.Debug(fmt.Sprintf(f, a...))
+	e.s.log.Info(fmt.Sprintf(f, a...))
 }
 
 // After runs fn on the loop goroutine after d. A timer that fires after

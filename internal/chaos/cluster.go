@@ -209,6 +209,10 @@ func (c *cluster) status(id raft.ID) (client.Status, error) {
 	return c.cl.Status(context.Background(), c.api[id])
 }
 
+func (c *cluster) statusWithHash(id raft.ID) (client.Status, error) {
+	return c.cl.StatusWithHash(context.Background(), c.api[id])
+}
+
 // leader returns the node every running, reachable node names as leader.
 func (c *cluster) leader() raft.ID {
 	lead := raft.None
@@ -245,7 +249,7 @@ func (c *cluster) converged(timeout time.Duration) error {
 		var sts []client.Status
 		ok := true
 		for _, id := range c.ids {
-			st, err := c.status(id)
+			st, err := c.statusWithHash(id)
 			if err != nil {
 				ok, last = false, fmt.Sprintf("node %d: %v", id, err)
 				break

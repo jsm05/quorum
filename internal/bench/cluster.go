@@ -52,7 +52,7 @@ func StartCluster(bin, dir string, n int, extra []string) (*Cluster, error) {
 	}
 	for i := 1; i <= n; i++ {
 		args := append([]string{"--id", fmt.Sprint(i), "--peers", strings.Join(peers, ","), "--api", strings.Join(apis, ","),
-			"--data", filepath.Join(dir, fmt.Sprintf("node%d", i)), "--pprof", c.PProf[i-1], "--log-level", "warn"}, extra...)
+			"--data", filepath.Join(dir, fmt.Sprintf("node%d", i)), "--pprof", c.PProf[i-1], "--log-level", "info"}, extra...)
 		c.args = append(c.args, args)
 		c.procs = append(c.procs, nil)
 		if err := c.Start(i - 1); err != nil {

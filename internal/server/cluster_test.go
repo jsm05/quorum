@@ -93,7 +93,7 @@ func (c *testCluster) leader() raft.ID {
 	for time.Now().Before(deadline) {
 		lead, agree := raft.None, true
 		for _, s := range c.servers {
-			st, err := s.status()
+			st, err := s.status(false)
 			if err != nil || st.Leader < 0 || (lead != raft.None && raft.ID(st.Leader) != lead) {
 				agree = false
 				break
@@ -283,7 +283,7 @@ func TestStatusAndMetrics(t *testing.T) {
 	lead := c.leader()
 	cl := client.New(c.addrs(), client.Options{})
 	for _, a := range c.addrs() {
-		st, err := cl.Status(context.Background(), a)
+		st, err := cl.StatusWithHash(context.Background(), a)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -198,7 +198,7 @@ func status(ctx context.Context, c *client.Client, nodes []string, stdout io.Wri
 	fmt.Fprintln(w, "ADDR\tID\tROLE\tTERM\tLEADER\tCOMMIT\tAPPLIED\tSTATE")
 	code := exitOK
 	for _, a := range nodes {
-		st, err := c.Status(ctx, a)
+		st, err := c.StatusWithHash(ctx, a)
 		if err != nil {
 			fmt.Fprintf(w, "%s\t-\tunreachable\t-\t-\t-\t-\t-\n", a)
 			code = exitErr
