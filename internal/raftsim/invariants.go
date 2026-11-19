@@ -19,9 +19,17 @@ type invariants struct {
 	maxSentTerm []uint64            // INV-6: highest own term each node has put in a message
 	views       []view              // INV-6: last status seen, per incarnation
 
-	canon      []raft.Entry // INV-5: the first entry any node applied at each index
-	shadow     *kv.MemSM    // INV-11: the canonical log replayed in one place
-	shadowHash []uint64     // state hash after each canonical index
+	canon []raft.Entry // INV-5: the first entry any node applied at each index
+	// Entries applied past a hole in canon, and restores past its end. A
+	// node can come back from a crash with its engine at index i although
+	// nobody reported applying i: it applied i, the engine made i durable,
+	// and the crash came before the driver told the observer. Entry i was
+	// committed (only committed entries are applied), so this is legal;
+	// the checks wait until another node applies i.
+	future     map[int]appliedEntry
+	pending    []pendingRestore
+	shadow     *kv.MemSM // INV-11: the canonical log replayed in one place
+	shadowHash []uint64  // state hash after each canonical index
 	restores   int
 	installs   int
 	snapshots  int
@@ -39,6 +47,18 @@ type invariants struct {
 	violation string
 	stuck     string
 	unknown   bool
+}
+
+type appliedEntry struct {
+	id raft.ID
+	e  raft.Entry
+	r  kv.Result
+}
+
+type pendingRestore struct {
+	id    raft.ID
+	index uint64
+	hash  uint64
 }
 
 type voteKey struct {
@@ -67,6 +87,7 @@ func newInvariants(r *Run) *invariants {
 		views:       make([]view, r.Cfg.Servers),
 		leaders:     make([]leaderView, r.Cfg.Servers),
 		shadow:      kv.NewMemSM(r.Cfg.Node.MaxSessions),
+		future:      map[int]appliedEntry{},
 		firstLeader: -1,
 		liveAt:      -1,
 	}
@@ -287,28 +308,59 @@ func (iv *invariants) Applied(id raft.ID, e raft.Entry, r kv.Result) {
 		return
 	}
 	i := int(e.Index)
+	same := func(c raft.Entry) bool { return c.Term == e.Term && string(c.Data) == string(e.Data) }
 	switch {
 	case i <= len(iv.canon):
-		c := iv.canon[i-1]
-		if c.Term != e.Term || string(c.Data) != string(e.Data) {
+		if c := iv.canon[i-1]; !same(c) {
 			iv.fail(fmt.Sprintf("INV-5: node %d applied term %d %q at index %d, another node applied term %d %q",
 				id, e.Term, e.Data, i, c.Term, c.Data))
 		}
 	case i == len(iv.canon)+1:
-		iv.canon = append(iv.canon, e)
-		iv.canonTerm = append(iv.canonTerm, iv.maxTerm)
-		if e.Type == raft.EntryNormal {
-			iv.shadow.Apply(e.Index, e.Data)
-		}
-		iv.shadowHash = append(iv.shadowHash, iv.shadow.Hash())
-		if k := iv.run.kv; k != nil {
-			if msg := k.onCanonicalApply(e, r); msg != "" {
-				iv.fail(msg)
+		iv.extend(e, r)
+		for iv.violation == "" { // entries other nodes applied past the hole just filled
+			f, ok := iv.future[len(iv.canon)+1]
+			if !ok {
+				break
 			}
+			delete(iv.future, len(iv.canon)+1)
+			iv.extend(f.e, f.r)
 		}
 	default:
-		iv.fail(fmt.Sprintf("INV-5: node %d applied index %d before anyone applied %d", id, i, len(iv.canon)+1))
+		if f, ok := iv.future[i]; ok {
+			if !same(f.e) {
+				iv.fail(fmt.Sprintf("INV-5: node %d applied term %d %q at index %d, node %d applied term %d %q",
+					id, e.Term, e.Data, i, f.id, f.e.Term, f.e.Data))
+			}
+			return
+		}
+		iv.future[i] = appliedEntry{id, e, r}
 	}
+}
+
+// extend appends the next canonical entry and runs the checks that hang
+// off the canonical log.
+func (iv *invariants) extend(e raft.Entry, r kv.Result) {
+	iv.canon = append(iv.canon, e)
+	iv.canonTerm = append(iv.canonTerm, iv.maxTerm)
+	if e.Type == raft.EntryNormal {
+		iv.shadow.Apply(e.Index, e.Data)
+	}
+	iv.shadowHash = append(iv.shadowHash, iv.shadow.Hash())
+	if k := iv.run.kv; k != nil {
+		if msg := k.onCanonicalApply(e, r); msg != "" {
+			iv.fail(msg)
+		}
+	}
+	// INV-11 checks that were waiting for this index.
+	kept := iv.pending[:0]
+	for _, p := range iv.pending {
+		if int(p.index) == len(iv.shadowHash) {
+			iv.checkRestore(p.id, p.index, p.hash)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	iv.pending = kept
 }
 
 // Restored is called when a node's state machine is replaced by a snapshot
@@ -323,9 +375,13 @@ func (iv *invariants) Restored(id raft.ID, index uint64, hash uint64, installed 
 		return
 	}
 	if int(index) > len(iv.shadowHash) {
-		iv.fail(fmt.Sprintf("INV-11: node %d restored a snapshot at %d, beyond anything applied (%d)", id, index, len(iv.shadowHash)))
+		iv.pending = append(iv.pending, pendingRestore{id, index, hash}) // checked once someone applies up to index
 		return
 	}
+	iv.checkRestore(id, index, hash)
+}
+
+func (iv *invariants) checkRestore(id raft.ID, index, hash uint64) {
 	if want := iv.shadowHash[index-1]; hash != want {
 		iv.fail(fmt.Sprintf("INV-11: node %d restored a snapshot at %d whose state differs from replaying the log", id, index))
 	}
@@ -363,6 +419,17 @@ func (iv *invariants) finish(r *Run, end time.Duration) {
 	}
 	iv.checkLogMatching()
 	if iv.violation != "" {
+		return
+	}
+	// Every converged run fills the holes; anything still waiting means a
+	// node holds state no other node ever reached.
+	if len(iv.pending) > 0 {
+		p := iv.pending[0]
+		iv.fail(fmt.Sprintf("INV-11: node %d restored state at %d, beyond anything any node applied by the end (%d)", p.id, p.index, len(iv.shadowHash)))
+		return
+	}
+	if len(iv.future) > 0 {
+		iv.fail(fmt.Sprintf("INV-5: %d entries were applied past index %d, which no node applied by the end", len(iv.future), len(iv.canon)+1))
 		return
 	}
 	deadline := r.Cfg.FaultTime + r.Cfg.LeaderWithin
