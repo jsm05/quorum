@@ -58,6 +58,7 @@ func run(args []string) error {
 	peerDelay := fs.Duration("inject-peer-delay", 0, "add this delay to every outgoing peer message (benchmark config D: 500us)")
 	batchCap := fs.Int("batch-cap", 256, "max client requests per loop turn and fsync (1 turns group commit off: ablation A1)")
 	sendFirst := fs.Bool("send-before-fsync", false, "leader sends AppendEntries before its own fsync (ablation A2)")
+	lazyCommit := fs.Bool("lazy-commit", false, "do not fsync a Ready that only raises the commit index (optimisation A4)")
 	lsmWAL := fs.Bool("lsm-wal", true, "LSM engine writes its own WAL (false: ablation A3, the Raft log is the only WAL)")
 	snapEvery := fs.Uint64("snapshot-threshold", 0, "checkpoint and cut the log every N entries (0: default 10,000)")
 	pprofAddr := fs.String("pprof", "", "serve net/http/pprof on this address, e.g. 127.0.0.1:6060")
@@ -89,7 +90,7 @@ func run(args []string) error {
 	if *pprofAddr != "" {
 		go func() { log.Error("pprof", "err", http.ListenAndServe(*pprofAddr, nil)) }()
 	}
-	nc := node.Config{Engine: *engine, SendBeforeFsync: *sendFirst, SnapshotThreshold: *snapEvery}
+	nc := node.Config{Engine: *engine, SendBeforeFsync: *sendFirst, LazyCommit: *lazyCommit, SnapshotThreshold: *snapEvery}
 	nc.LSM.DisableWAL = !*lsmWAL
 	s, err := server.Start(server.Config{ID: raft.ID(*id), Peers: p, APIs: a, DataDir: *data,
 		Node: nc, Logger: log, MaxBatch: *batchCap, PeerDelay: *peerDelay})

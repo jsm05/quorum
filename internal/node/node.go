@@ -68,10 +68,18 @@ type Config struct {
 	// commit only for entries that are durable on it (maybeCommit uses
 	// stabled). Replies and votes still wait for the fsync.
 	SendBeforeFsync bool
-	Dir             string // ["raft"]
-	WAL             wal.Options
-	MaxSessions     int    // [kv.DefaultMaxSessions]
-	SnapDir         string // ["snap"] (mem engine)
+
+	// LazyCommit skips writing (and fsyncing) a Ready whose only change is
+	// a higher commit index. Raft's commit index is volatile (paper Figure
+	// 2); Quorum stores it only as a hint for faster replay after a
+	// restart, and a stale hint is safe. Found by profiling the leader at
+	// M13: it fsynced once per follower acknowledgement just to record the
+	// new commit index (optimisation A4).
+	LazyCommit  bool
+	Dir         string // ["raft"]
+	WAL         wal.Options
+	MaxSessions int    // [kv.DefaultMaxSessions]
+	SnapDir     string // ["snap"] (mem engine)
 
 	// Engine picks the state machine: EngineMem (default) or EngineLSM,
 	// which lives in EngineDir ["sm"] with options LSM.
@@ -433,8 +441,11 @@ func (n *Node) persist(rd raft.Ready) error {
 	for _, e := range rd.Entries {
 		recs = append(recs, wal.Record{Type: wal.TypeEntry, Data: encodeEntry(e)})
 	}
-	if rd.HardState != nil {
-		recs = append(recs, wal.Record{Type: wal.TypeHardState, Data: encodeHardState(*rd.HardState)})
+	if hs := rd.HardState; hs != nil {
+		commitOnly := hs.Term == n.synced.Term && hs.Vote == n.synced.Vote
+		if !(n.cfg.LazyCommit && commitOnly && len(rd.Entries) == 0) {
+			recs = append(recs, wal.Record{Type: wal.TypeHardState, Data: encodeHardState(*hs)})
+		}
 	}
 	if len(recs) == 0 {
 		return nil
