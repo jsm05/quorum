@@ -126,6 +126,7 @@ func FullStack(cfg *Config) {
 	cfg.Node.Engine = node.EngineLSM
 	cfg.Node.LazyCommit = true      // A4 (M13)
 	cfg.Node.SendBeforeFsync = true // A2
+	cfg.Node.LazySnapshot = true    // A6
 	cfg.Node.LSM = lsm.Options{MemtableSize: 4096, L0CompactionTrigger: 2, BaseLevelSize: 2048, TableSize: 2048,
 		DisableWAL: true, ManualMaintenance: true} // A3, A5
 }
