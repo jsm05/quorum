@@ -2,3 +2,4 @@ A4 @ 9ed4f12: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16611602,
 A2 @ afb037c: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16608590, median wall 227.0 ms; planted bugs caught 15/15 (test exit 0)
 A3 @ 0e1a7a3: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 1, ops 16620248, median wall 217.0 ms; planted bugs caught 15/15 (test exit 0)
 A5 @ fa640cb: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16621758, median wall 217.0 ms; planted bugs caught 15/15 (test exit 0)
+A6 @ db5d90f: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16621548, median wall 220.0 ms; planted bugs caught 15/15 (test exit 0)
