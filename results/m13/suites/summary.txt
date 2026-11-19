@@ -1,0 +1,1 @@
+A4 @ 9ed4f12: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16611602, median wall 219.0 ms; planted bugs caught 15/15 (test exit 0)
