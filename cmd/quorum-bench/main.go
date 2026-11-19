@@ -122,6 +122,9 @@ type OpenRun struct {
 	Load      float64                    `json:"load"`
 	Runs      []bench.OpenResult         `json:"runs"`
 	Breakdown map[string]bench.Breakdown `json:"leader_breakdown"`
+	// Followers: the same server-side histograms on every other node, keyed
+	// by node id. Histogram max is since the process started.
+	Followers map[string]map[string]bench.Breakdown `json:"follower_breakdown,omitempty"`
 }
 
 func suite(args []string, stdout io.Writer) error {
@@ -257,8 +260,12 @@ func suite(args []string, stdout io.Writer) error {
 			if err != nil {
 				return err
 			}
-			o := OpenRun{Load: frac, Breakdown: map[string]bench.Breakdown{}}
-			before, _ := c.Metrics(lead)
+			o := OpenRun{Load: frac, Breakdown: map[string]bench.Breakdown{}, Followers: map[string]map[string]bench.Breakdown{}}
+			befores := make([]string, len(c.APIs))
+			for i := range c.APIs {
+				befores[i], _ = c.Metrics(i)
+			}
+			before := befores[lead]
 			for r := 0; r < *reps; r++ {
 				res := bench.OpenLoop(ctx, frac*base, *workers, *warmup, *openMeasure, uint64(r+1), w.Op())
 				o.Runs = append(o.Runs, res)
@@ -269,6 +276,21 @@ func suite(args []string, stdout io.Writer) error {
 			hb, ha := bench.ParseHists(before), bench.ParseHists(after)
 			for name, h := range ha {
 				o.Breakdown[strings.TrimPrefix(name, "quorum_")] = h.Sub(hb[name]).Breakdown()
+			}
+			for i := range c.APIs {
+				if i == lead {
+					continue
+				}
+				aft, err := c.Metrics(i)
+				if err != nil {
+					continue
+				}
+				fb, fa := bench.ParseHists(befores[i]), bench.ParseHists(aft)
+				m := map[string]bench.Breakdown{}
+				for name, h := range fa {
+					m[strings.TrimPrefix(name, "quorum_")] = h.Sub(fb[name]).Breakdown()
+				}
+				o.Followers[strconv.Itoa(i+1)] = m
 			}
 			s.Open = append(s.Open, o)
 		}
