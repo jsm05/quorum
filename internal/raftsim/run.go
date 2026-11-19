@@ -124,7 +124,8 @@ func HeadlineConfig(s uint64) Config {
 // memtables, L0 compaction at 2 tables, 2 KiB L1, 2 KiB output tables.
 func FullStack(cfg *Config) {
 	cfg.Node.Engine = node.EngineLSM
-	cfg.Node.LazyCommit = true // A4 (M13)
+	cfg.Node.LazyCommit = true      // A4 (M13)
+	cfg.Node.SendBeforeFsync = true // A2
 	cfg.Node.LSM = lsm.Options{MemtableSize: 4096, L0CompactionTrigger: 2, BaseLevelSize: 2048, TableSize: 2048}
 }
 

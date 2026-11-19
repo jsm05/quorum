@@ -57,7 +57,7 @@ func run(args []string) error {
 	level := fs.String("log-level", "info", "debug, info, warn or error")
 	peerDelay := fs.Duration("inject-peer-delay", 0, "add this delay to every outgoing peer message (benchmark config D: 500us)")
 	batchCap := fs.Int("batch-cap", 256, "max client requests per loop turn and fsync (1 turns group commit off: ablation A1)")
-	sendFirst := fs.Bool("send-before-fsync", false, "leader sends AppendEntries before its own fsync (ablation A2)")
+	sendFirst := fs.Bool("send-before-fsync", true, "leader sends AppendEntries before its own fsync (ablation A2)")
 	lazyCommit := fs.Bool("lazy-commit", true, "do not fsync a Ready that only raises the commit index (optimisation A4)")
 	lazySnap := fs.Bool("lazy-snapshot", false, "serialise snapshot data only when a follower needs it (optimisation A6)")
 	stepCompaction := fs.Bool("step-compaction", false, "compact a bounded step at a time between loop turns instead of whole compactions inside a write (optimisation A5)")
