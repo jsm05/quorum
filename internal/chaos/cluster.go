@@ -38,13 +38,13 @@ type proc struct {
 	paused bool
 }
 
-// freePort finds a port quorumd can bind later. It picks from 20000 to
+// FreePort finds a port quorumd can bind later. It picks from 20000 to
 // 32767, below Linux's ephemeral range (32768 and up): a port the kernel
 // handed out for "listen on :0" could, once released, be taken by any
 // outgoing connection (a client's, a proxy's) before quorumd binds it, or
 // again before a killed node restarts. The first M12 campaign lost a run
 // to exactly that.
-func freePort() (string, error) {
+func FreePort() (string, error) {
 	for tries := 0; tries < 1000; tries++ {
 		port := 20000 + portRand.IntN(12768)
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
@@ -66,10 +66,10 @@ func newCluster(bin, dir string, n int, env []string) (*cluster, error) {
 		id := raft.ID(i)
 		c.ids = append(c.ids, id)
 		var err error
-		if c.peer[id], err = freePort(); err != nil {
+		if c.peer[id], err = FreePort(); err != nil {
 			return nil, err
 		}
-		if c.api[id], err = freePort(); err != nil {
+		if c.api[id], err = FreePort(); err != nil {
 			return nil, err
 		}
 	}

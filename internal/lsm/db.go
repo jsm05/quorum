@@ -17,7 +17,12 @@ import (
 type Options struct {
 	MemtableSize int  // flush the memtable past this many bytes [4 MiB]
 	NoSync       bool // do not fsync the WAL on every batch
-	WAL          wal.Options
+	// DisableWAL writes batches to the memtable only. Nothing is durable
+	// until a flush; a crash loses the memtable. Only for callers that can
+	// replay what was lost from their own log (the Raft state machine,
+	// ablation A3), and that call Flush before relying on durability.
+	DisableWAL bool
+	WAL        wal.Options
 
 	L0CompactionTrigger int   // compact L0 at this many files [4]
 	L0StopWrites        int   // refuse writes at this many L0 files [12]
@@ -417,15 +422,17 @@ func (db *DB) Apply(b *Batch) error {
 		return nil
 	}
 	seq := db.seq + 1
-	data := encodeBatch(seq, b)
-	_, err := db.wal.Append(wal.Record{Type: wal.TypeEntry, Data: data})
-	if err == nil && !db.opts.NoSync {
-		err = db.wal.Sync()
+	if !db.opts.DisableWAL {
+		data := encodeBatch(seq, b)
+		_, err := db.wal.Append(wal.Record{Type: wal.TypeEntry, Data: data})
+		if err == nil && !db.opts.NoSync {
+			err = db.wal.Sync()
+		}
+		if err != nil {
+			return db.fail("write", err)
+		}
+		db.m.WALBytes += int64(wal.HeaderSize + len(data))
 	}
-	if err != nil {
-		return db.fail("write", err)
-	}
-	db.m.WALBytes += int64(wal.HeaderSize + len(data))
 	for _, op := range b.ops {
 		db.m.UserBytes += int64(len(op.key) + len(op.value))
 	}

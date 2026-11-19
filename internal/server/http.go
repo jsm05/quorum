@@ -21,6 +21,8 @@ type request struct {
 	data []byte
 	cmd  kv.Command // the decoded write (planted bugs B03 and B10 look at it)
 	done chan reply // buffered: the loop never blocks on it
+
+	queued, picked time.Time // for the time breakdown (EVAL 5.7)
 }
 
 type reply struct {
@@ -33,7 +35,14 @@ type reply struct {
 // handle starts a request on the loop goroutine. Its reply arrives later,
 // from the node's callback, also on the loop goroutine.
 func (s *Server) handle(r *request) {
-	cb := func(res kv.Result, err error) { r.done <- reply{res: res, err: err} }
+	r.picked = time.Now()
+	s.m.queueWait.observe(r.picked.Sub(r.queued).Seconds())
+	cb := func(res kv.Result, err error) {
+		if !r.read {
+			s.m.commitWait.observe(time.Since(r.picked).Seconds())
+		}
+		r.done <- reply{res: res, err: err}
+	}
 	if s.plantedBug(r) {
 		return
 	}
@@ -159,6 +168,7 @@ func decodeBody(r *http.Request, v any) error {
 // answers 429 at once: queueing without bound would only turn overload
 // into timeouts and memory growth (DESIGN 8.5 backpressure).
 func (s *Server) submit(w http.ResponseWriter, r *http.Request, op string, start time.Time, req *request) {
+	req.queued = time.Now()
 	select {
 	case s.reqs <- req:
 	default:

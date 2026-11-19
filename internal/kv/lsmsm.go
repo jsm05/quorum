@@ -30,7 +30,8 @@ import (
 //
 // The engine runs without its own fsync per batch (the Raft WAL already has
 // every entry). Checkpoint fsyncs it; the node only cuts its log up to a
-// checkpointed index.
+// checkpointed index. With lsm.Options.DisableWAL (ablation A3) the engine
+// writes no WAL at all and Checkpoint flushes the memtable instead.
 //
 // Directory layout, so Restore can swap in a whole new engine atomically:
 //
@@ -300,13 +301,21 @@ func (s *LsmSM) AppliedTerm() uint64 { return s.term }
 // Err returns the engine error that stopped the state machine, if any.
 func (s *LsmSM) Err() error { return s.err }
 
-// Checkpoint makes every applied entry durable.
+// Checkpoint makes every applied entry durable: an fsync of the engine's
+// WAL, or, with the WAL disabled (ablation A3), a memtable flush.
 func (s *LsmSM) Checkpoint() error {
 	if s.err != nil {
 		return s.err
 	}
-	s.setErr(s.db.Sync())
+	s.setErr(durable(s.db, s.opts))
 	return s.err
+}
+
+func durable(db *lsm.DB, opts lsm.Options) error {
+	if opts.DisableWAL {
+		return db.Flush()
+	}
+	return db.Sync()
 }
 
 // Hash returns the same hash a MemSM in this state would.
@@ -447,7 +456,7 @@ func (s *LsmSM) Restore(term uint64, data []byte) error {
 	if err := flush(true); err != nil {
 		return fail(err)
 	}
-	if err := db.Sync(); err != nil {
+	if err := durable(db, s.opts); err != nil {
 		return fail(err)
 	}
 	if err := s.writePointer(num); err != nil {

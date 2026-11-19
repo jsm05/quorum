@@ -17,13 +17,20 @@ type metrics struct {
 	mu           sync.Mutex
 	requests     map[[2]string]int64 // (op, code) -> count
 	writeLatency *histogram
-	throttled    atomic.Int64
-	loopDrops    atomic.Int64
+	// The time breakdown of a write (EVAL 5.7).
+	queueWait  *histogram // accepted by HTTP -> picked up by the loop
+	commitWait *histogram // picked up -> applied (WAL fsync, replication, apply)
+	fsync      *histogram // every fsync of the node's files
+	loopTurn   *histogram // one loop turn, including any inline flush or compaction
+	throttled  atomic.Int64
+	loopDrops  atomic.Int64
 }
 
 func newMetrics() *metrics {
-	return &metrics{requests: map[[2]string]int64{},
-		writeLatency: newHistogram([]float64{.001, .002, .005, .01, .02, .05, .1, .2, .5, 1, 2, 5})}
+	b := func() *histogram {
+		return newHistogram([]float64{.0001, .0002, .0005, .001, .002, .005, .01, .02, .05, .1, .2, .5, 1, 2, 5})
+	}
+	return &metrics{requests: map[[2]string]int64{}, writeLatency: b(), queueWait: b(), commitWait: b(), fsync: b(), loopTurn: b()}
 }
 
 func (m *metrics) request(op string, code int) {
@@ -38,6 +45,7 @@ type histogram struct {
 	counts  []int64 // one per bound, plus +Inf
 	sum     float64
 	samples int64
+	max     float64
 }
 
 func newHistogram(bounds []float64) *histogram {
@@ -49,6 +57,7 @@ func (h *histogram) observe(v float64) {
 	h.counts[sort.SearchFloat64s(h.bounds, v)]++
 	h.sum += v
 	h.samples++
+	h.max = max(h.max, v)
 	h.mu.Unlock()
 }
 
@@ -86,17 +95,25 @@ func (m *metrics) write(w io.Writer, st api.Status, ts TransportStats) {
 	}
 	m.mu.Unlock()
 
-	h := m.writeLatency
+	writeHist(w, "quorum_write_seconds", "Latency of successful writes, accepted to answered.", m.writeLatency)
+	writeHist(w, "quorum_queue_wait_seconds", "Time a request waited for the event loop.", m.queueWait)
+	writeHist(w, "quorum_commit_wait_seconds", "Time from the loop taking a write to its result (fsync, replication, apply).", m.commitWait)
+	writeHist(w, "quorum_fsync_seconds", "Duration of every fsync of the node's files.", m.fsync)
+	writeHist(w, "quorum_loop_turn_seconds", "Duration of one event-loop turn, including inline flushes and compactions.", m.loopTurn)
+}
+
+func writeHist(w io.Writer, name, help string, h *histogram) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	fmt.Fprintf(w, "# HELP quorum_write_seconds Latency of successful writes, accepted to answered.\n# TYPE quorum_write_seconds histogram\n")
+	fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s histogram\n", name, help, name)
 	var cum int64
 	for i, b := range h.bounds {
 		cum += h.counts[i]
-		fmt.Fprintf(w, "quorum_write_seconds_bucket{le=\"%g\"} %d\n", b, cum)
+		fmt.Fprintf(w, "%s_bucket{le=\"%g\"} %d\n", name, b, cum)
 	}
 	cum += h.counts[len(h.bounds)]
-	fmt.Fprintf(w, "quorum_write_seconds_bucket{le=\"+Inf\"} %d\nquorum_write_seconds_sum %g\nquorum_write_seconds_count %d\n", cum, h.sum, h.samples)
+	fmt.Fprintf(w, "%s_bucket{le=\"+Inf\"} %d\n%s_sum %g\n%s_count %d\n", name, cum, name, h.sum, name, h.samples)
+	fmt.Fprintf(w, "# TYPE %s_max gauge\n%s_max %g\n", name, name, h.max)
 }
 
 func compareStr(a, b string) int {

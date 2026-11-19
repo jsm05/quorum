@@ -32,6 +32,12 @@ type Config struct {
 	QueueSize      int           // client requests waiting for the loop [4096]
 	RequestTimeout time.Duration // how long a request waits for its result [5s]
 	Logger         *slog.Logger
+
+	// MaxBatch caps how many queued requests share one loop turn, and so
+	// one fsync [256]. 1 turns group commit off (ablation A1).
+	MaxBatch int
+	// PeerDelay is added to every outgoing peer message (EVAL config D).
+	PeerDelay time.Duration
 }
 
 // Server is one running member.
@@ -52,6 +58,10 @@ type Server struct {
 
 	closeOnce sync.Once
 	closeErr  error
+
+	lastRole  raft.Role // loop goroutine only
+	lastTerm  uint64
+	noopIndex uint64
 }
 
 // env is what the node sees of the world (node.Env).
@@ -99,6 +109,9 @@ func Start(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
+	if cfg.MaxBatch <= 0 {
+		cfg.MaxBatch = 256
+	}
 	log := cfg.Logger.With("node", int(cfg.ID))
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
 		return nil, err
@@ -113,7 +126,7 @@ func Start(cfg Config) (*Server, error) {
 	for id := range cfg.Peers {
 		nc.Peers = append(nc.Peers, id)
 	}
-	e := &env{s: s, fs: vfs.NewOSFS(cfg.DataDir), rng: rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(cfg.ID)))}
+	e := &env{s: s, fs: &timedFS{FS: vfs.NewOSFS(cfg.DataDir), h: s.m.fsync}, rng: rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(cfg.ID)))}
 	n, err := node.Start(nc, e, nil)
 	if err != nil {
 		cancel()
@@ -121,7 +134,7 @@ func Start(cfg Config) (*Server, error) {
 	}
 	s.node = n
 
-	tr, err := NewTransport(TransportConfig{ID: cfg.ID, Addrs: cfg.Peers, Logger: log, Deliver: func(m raft.Message) {
+	tr, err := NewTransport(TransportConfig{ID: cfg.ID, Addrs: cfg.Peers, Logger: log, Delay: cfg.PeerDelay, Deliver: func(m raft.Message) {
 		// Never block a reader: if the loop is this far behind, drop the
 		// message and let Raft resend.
 		select {
@@ -169,15 +182,18 @@ func Start(cfg Config) (*Server, error) {
 func (s *Server) loop() {
 	defer s.loopWG.Done()
 	for {
+		var turn time.Time
 		select {
 		case <-s.ctx.Done():
 			return
 		case fn := <-s.events:
+			turn = time.Now()
 			fn()
 		case r := <-s.reqs:
+			turn = time.Now()
 			s.node.Batch(func() {
 				s.handle(r)
-				for i := 0; i < 255; i++ {
+				for i := 1; i < s.cfg.MaxBatch; i++ {
 					select {
 					case r := <-s.reqs:
 						s.handle(r)
@@ -187,6 +203,25 @@ func (s *Server) loop() {
 				}
 			})
 		}
+		s.m.loopTurn.observe(time.Since(turn).Seconds())
+		s.watchRole()
+	}
+}
+
+// watchRole logs role changes and the moment a new leader's first entry
+// (its no-op) commits. The failover benchmark reads these lines (EVAL 6).
+func (s *Server) watchRole() {
+	st := s.node.Status()
+	if st.Role != s.lastRole || st.Term != s.lastTerm {
+		s.log.Info("role", "role", st.Role.String(), "term", st.Term, "leader", int(st.Lead))
+		if st.Role == raft.Leader && s.lastRole != raft.Leader {
+			s.noopIndex = st.LastIndex // the no-op appended on election
+		}
+		s.lastRole, s.lastTerm = st.Role, st.Term
+	}
+	if s.noopIndex > 0 && st.Role == raft.Leader && st.Commit >= s.noopIndex {
+		s.log.Info("leader committed its first entry", "term", st.Term, "index", s.noopIndex)
+		s.noopIndex = 0
 	}
 }
 

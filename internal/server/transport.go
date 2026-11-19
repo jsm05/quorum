@@ -21,6 +21,10 @@ type TransportConfig struct {
 	QueueSize int                // per-peer send queue [1024]
 	MaxFrame  int                // largest frame accepted [64 MiB]
 	Logger    *slog.Logger
+	// Delay holds every outgoing message this long before writing it
+	// (EVAL 5.1 config D: 0.5 ms each way). Messages keep their order and
+	// are pipelined, so it adds latency without capping throughput.
+	Delay time.Duration
 }
 
 // TransportStats counts what the transport did.
@@ -50,7 +54,12 @@ type Transport struct {
 type peer struct {
 	id   raft.ID
 	addr string
-	q    chan raft.Message
+	q    chan queued
+}
+
+type queued struct {
+	m  raft.Message
+	at time.Time // when Send was called (only set with a Delay)
 }
 
 // NewTransport listens on this node's address and starts a writer for
@@ -75,7 +84,7 @@ func NewTransport(cfg TransportConfig) (*Transport, error) {
 		if id == cfg.ID {
 			continue
 		}
-		p := &peer{id: id, addr: addr, q: make(chan raft.Message, cfg.QueueSize)}
+		p := &peer{id: id, addr: addr, q: make(chan queued, cfg.QueueSize)}
 		t.peers[id] = p
 		t.wg.Add(1)
 		go t.writer(p)
@@ -93,8 +102,12 @@ func (t *Transport) Send(m raft.Message) {
 		t.dropped.Add(1)
 		return
 	}
+	q := queued{m: m}
+	if t.cfg.Delay > 0 {
+		q.at = time.Now()
+	}
 	select {
-	case p.q <- m:
+	case p.q <- q:
 	default:
 		t.dropped.Add(1)
 	}
@@ -143,14 +156,22 @@ func (t *Transport) pump(p *peer, conn net.Conn) {
 	stop := context.AfterFunc(t.ctx, func() { conn.Close() })
 	defer stop()
 	for {
-		var m raft.Message
+		var q queued
 		select {
 		case <-t.ctx.Done():
 			return
-		case m = <-p.q:
+		case q = <-p.q:
+		}
+		if t.cfg.Delay > 0 {
+			if wait := time.Until(q.at.Add(t.cfg.Delay)); wait > 0 {
+				if err := w.Flush(); err != nil { // do not hold earlier messages back
+					return
+				}
+				time.Sleep(wait)
+			}
 		}
 		conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		if err := writeFrame(w, EncodeMessage(m)); err != nil {
+		if err := writeFrame(w, EncodeMessage(q.m)); err != nil {
 			return
 		}
 		t.sent.Add(1)

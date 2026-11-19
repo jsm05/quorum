@@ -61,10 +61,17 @@ type Config struct {
 	ElectionTicks  int           // [30], so timeouts are 300 to 590 ms
 	HeartbeatTicks int           // [5], so heartbeats every 50 ms
 	DiskLatency    time.Duration // [0] time from writing a Ready to learning it is durable
-	Dir            string        // ["raft"]
-	WAL            wal.Options
-	MaxSessions    int    // [kv.DefaultMaxSessions]
-	SnapDir        string // ["snap"] (mem engine)
+
+	// SendBeforeFsync sends the leader's AppendEntries (and snapshot
+	// chunks) before its own WAL fsync instead of after (ablation A2,
+	// thesis 10.2.1). Safe because the leader counts itself towards a
+	// commit only for entries that are durable on it (maybeCommit uses
+	// stabled). Replies and votes still wait for the fsync.
+	SendBeforeFsync bool
+	Dir             string // ["raft"]
+	WAL             wal.Options
+	MaxSessions     int    // [kv.DefaultMaxSessions]
+	SnapDir         string // ["snap"] (mem engine)
 
 	// Engine picks the state machine: EngineMem (default) or EngineLSM,
 	// which lives in EngineDir ["sm"] with options LSM.
@@ -292,6 +299,9 @@ func (n *Node) drain() {
 	for !n.dead && !n.persisting && n.raft.HasReady() {
 		rd := n.raft.Ready()
 		rd = n.sendEarly(rd)
+		if n.cfg.SendBeforeFsync {
+			rd = n.sendReplication(rd)
+		}
 		if rd.Snapshot != nil {
 			if err := n.install(*rd.Snapshot); err != nil {
 				n.die(err)
@@ -488,6 +498,21 @@ func (n *Node) apply(e raft.Entry) {
 			w.done(kv.Result{}, ErrProposalLost)
 		}
 	}
+}
+
+// sendReplication sends the leader's outgoing log and snapshot messages at
+// once, before the Ready is persisted, and returns the rest.
+func (n *Node) sendReplication(rd raft.Ready) raft.Ready {
+	kept := rd.Messages[:0:0]
+	for _, m := range rd.Messages {
+		if m.Type == raft.MsgApp || m.Type == raft.MsgSnap {
+			n.env.Send(m.To, m)
+		} else {
+			kept = append(kept, m)
+		}
+	}
+	rd.Messages = kept
+	return rd
 }
 
 // sendEarly implements planted bugs B05 and B06: some replies go out before
