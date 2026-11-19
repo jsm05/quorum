@@ -60,7 +60,7 @@ func run(args []string) error {
 	sendFirst := fs.Bool("send-before-fsync", true, "leader sends AppendEntries before its own fsync (ablation A2)")
 	lazyCommit := fs.Bool("lazy-commit", true, "do not fsync a Ready that only raises the commit index (optimisation A4)")
 	lazySnap := fs.Bool("lazy-snapshot", false, "serialise snapshot data only when a follower needs it (optimisation A6)")
-	stepCompaction := fs.Bool("step-compaction", false, "compact a bounded step at a time between loop turns instead of whole compactions inside a write (optimisation A5)")
+	stepCompaction := fs.Bool("step-compaction", true, "compact a bounded step at a time between loop turns instead of whole compactions inside a write (optimisation A5)")
 	lsmWAL := fs.Bool("lsm-wal", false, "LSM engine writes its own WAL (default false, optimisation A3: the Raft log is the only WAL)")
 	snapEvery := fs.Uint64("snapshot-threshold", 0, "checkpoint and cut the log every N entries (0: default 10,000)")
 	pprofAddr := fs.String("pprof", "", "serve net/http/pprof on this address, e.g. 127.0.0.1:6060")

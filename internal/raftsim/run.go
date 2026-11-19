@@ -127,7 +127,7 @@ func FullStack(cfg *Config) {
 	cfg.Node.LazyCommit = true      // A4 (M13)
 	cfg.Node.SendBeforeFsync = true // A2
 	cfg.Node.LSM = lsm.Options{MemtableSize: 4096, L0CompactionTrigger: 2, BaseLevelSize: 2048, TableSize: 2048,
-		DisableWAL: true} // A3
+		DisableWAL: true, ManualMaintenance: true} // A3, A5
 }
 
 // KVConfig is the M5 run: profile mixed, 8 clients on 5 keys.
