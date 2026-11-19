@@ -3,6 +3,7 @@ package lsm
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"path"
 	"reflect"
@@ -648,5 +649,101 @@ func TestAmplificationReport(t *testing.T) {
 		float64(m.CompactionBytes)/float64(m.UserBytes), sa, m.Flushes, m.Compactions, m.FilesPerLevel)
 	if m.WriteAmp() > 30 || sa > 3 {
 		t.Fatalf("write amp %.2f or space amp %.2f out of the expected range", m.WriteAmp(), sa)
+	}
+}
+
+// crashSequenceIncremental is the full model test with compaction done a
+// few hundred bytes at a time between writes (MaintainSome, A5), so writes,
+// flushes, snapshots and crashes all land in the middle of compactions.
+func crashSequenceIncremental(t *testing.T, seed uint64) (jobsMidway int) {
+	rng := rand.New(rand.NewPCG(seed, 12))
+	fs := newFS(seed)
+	opts := smallOpts()
+	opts.ManualMaintenance = true
+	history := []map[string]string{{}}
+	durable := 0
+	for round := 0; round < 4; round++ {
+		db, err := Open(fs, dbDir, opts)
+		if err != nil {
+			t.Fatalf("seed %d round %d: open: %v", seed, round, err)
+		}
+		got := state(t, db)
+		match := -1
+		for i := len(history) - 1; i >= durable; i-- {
+			if reflect.DeepEqual(got, history[i]) {
+				match = i
+				break
+			}
+		}
+		if match < 0 {
+			t.Fatalf("seed %d round %d: recovered state matches no allowed prefix", seed, round)
+		}
+		history, durable = history[:match+1], match
+		type pinned struct {
+			s *Snapshot
+			h int
+		}
+		var snaps []pinned
+		fs.CrashAfter(rng.IntN(400))
+	writes:
+		for i := 0; i < 80; i++ {
+			b, next := randomBatch(rng, history[len(history)-1], 25, 1+rng.IntN(5))
+			for {
+				err := db.Apply(b)
+				if errors.Is(err, ErrWriteStall) {
+					if _, err := db.MaintainSome(math.MaxInt64); err != nil {
+						history = append(history, next) // it may not have landed, but cannot have half-landed
+						break writes
+					}
+					continue
+				}
+				history = append(history, next)
+				if err != nil {
+					break writes
+				}
+				break
+			}
+			durable = len(history) - 1
+			if _, err := db.MaintainSome(int64(100 + rng.IntN(600))); err != nil {
+				break
+			}
+			if db.job != nil {
+				jobsMidway++
+			}
+			if err := db.checkLevels(); err != nil {
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+			if rng.IntN(10) == 0 {
+				snaps = append(snaps, pinned{db.NewSnapshot(), len(history) - 1})
+			}
+			if len(snaps) > 0 && rng.IntN(6) == 0 {
+				p := snaps[rng.IntN(len(snaps))]
+				checkSnapshot(t, p.s, history[p.h], 25, fmt.Sprintf("seed %d round %d", seed, round))
+			}
+			if rng.IntN(15) == 0 {
+				if got := state(t, db); !reflect.DeepEqual(got, history[len(history)-1]) {
+					t.Fatalf("seed %d: state differs from the model mid-compaction", seed)
+				}
+			}
+		}
+		fs.Crash()
+		fs.Restart(vfs.RestartOptions{Tear: rng.IntN(2) == 0})
+	}
+	return jobsMidway
+}
+
+// A5: the crash model test with incremental compaction.
+func TestIncrementalCompactionModel(t *testing.T) {
+	n := 5000
+	if testing.Short() {
+		n = 500
+	}
+	midway := 0
+	for seed := uint64(1); seed <= uint64(n); seed++ {
+		midway += crashSequenceIncremental(t, seed)
+	}
+	t.Logf("%d sequences; a compaction was in progress after %d of the writes", n, midway)
+	if midway < n {
+		t.Fatalf("compactions were rarely in progress (%d times in %d sequences)", midway, n)
 	}
 }

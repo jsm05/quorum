@@ -59,6 +59,8 @@ func run(args []string) error {
 	batchCap := fs.Int("batch-cap", 256, "max client requests per loop turn and fsync (1 turns group commit off: ablation A1)")
 	sendFirst := fs.Bool("send-before-fsync", false, "leader sends AppendEntries before its own fsync (ablation A2)")
 	lazyCommit := fs.Bool("lazy-commit", false, "do not fsync a Ready that only raises the commit index (optimisation A4)")
+	lazySnap := fs.Bool("lazy-snapshot", false, "serialise snapshot data only when a follower needs it (optimisation A6)")
+	stepCompaction := fs.Bool("step-compaction", false, "compact a bounded step at a time between loop turns instead of whole compactions inside a write (optimisation A5)")
 	lsmWAL := fs.Bool("lsm-wal", true, "LSM engine writes its own WAL (false: ablation A3, the Raft log is the only WAL)")
 	snapEvery := fs.Uint64("snapshot-threshold", 0, "checkpoint and cut the log every N entries (0: default 10,000)")
 	pprofAddr := fs.String("pprof", "", "serve net/http/pprof on this address, e.g. 127.0.0.1:6060")
@@ -90,8 +92,9 @@ func run(args []string) error {
 	if *pprofAddr != "" {
 		go func() { log.Error("pprof", "err", http.ListenAndServe(*pprofAddr, nil)) }()
 	}
-	nc := node.Config{Engine: *engine, SendBeforeFsync: *sendFirst, LazyCommit: *lazyCommit, SnapshotThreshold: *snapEvery}
+	nc := node.Config{Engine: *engine, SendBeforeFsync: *sendFirst, LazyCommit: *lazyCommit, LazySnapshot: *lazySnap, SnapshotThreshold: *snapEvery}
 	nc.LSM.DisableWAL = !*lsmWAL
+	nc.LSM.ManualMaintenance = *stepCompaction
 	s, err := server.Start(server.Config{ID: raft.ID(*id), Peers: p, APIs: a, DataDir: *data,
 		Node: nc, Logger: log, MaxBatch: *batchCap, PeerDelay: *peerDelay})
 	if err != nil {

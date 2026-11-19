@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 
@@ -391,6 +392,9 @@ func (db *DB) MaintenanceStep() (bool, error) {
 	if err := db.writable(); err != nil {
 		return false, err
 	}
+	if db.job != nil {
+		return db.MaintainSome(math.MaxInt64)
+	}
 	c := db.pickCompaction()
 	if c == nil {
 		return false, nil
@@ -401,17 +405,33 @@ func (db *DB) MaintenanceStep() (bool, error) {
 	return true, nil
 }
 
-// NeedsMaintenance reports whether a compaction is due.
-func (db *DB) NeedsMaintenance() bool { return db.pickCompaction() != nil }
+// NeedsMaintenance reports whether a compaction is due or in progress.
+func (db *DB) NeedsMaintenance() bool { return db.job != nil || db.pickCompaction() != nil }
 
 // compactLevel compacts all of level into the next level (tests and
 // CompactAll).
 func (db *DB) compactLevel(level int) error {
+	if err := db.finishJob(); err != nil {
+		return err
+	}
 	return db.run(db.levelCompaction(level))
+}
+
+// finishJob completes an incremental compaction in progress, so a whole
+// compaction can start from the current tables (one at a time).
+func (db *DB) finishJob() error {
+	if db.job == nil {
+		return nil
+	}
+	_, err := db.MaintainSome(math.MaxInt64)
+	return err
 }
 
 // compactInPlace rewrites all of a level (L1 or deeper) into itself.
 func (db *DB) compactInPlace(level int) error {
+	if err := db.finishJob(); err != nil {
+		return err
+	}
 	if level < 1 || len(db.levels[level]) == 0 {
 		return nil
 	}
@@ -422,6 +442,7 @@ func (db *DB) run(c *compaction) error {
 	if err := db.writable(); err != nil {
 		return err
 	}
+
 	if c == nil {
 		return nil
 	}
@@ -480,111 +501,154 @@ func (db *DB) isBaseLevel(ukey []byte, out int) bool {
 // tombstone in the lowest stripe also goes, but only if no deeper level
 // holds the key: otherwise the older value below it would come back.
 func (db *DB) runCompaction(c *compaction) error {
-	out := c.out
+	_, err := db.stepJob(db.newJob(c), math.MaxInt64)
+	return err
+}
+
+// compactionJob is one compaction in progress. It can advance a bounded
+// amount at a time (MaintainSome), so a big compaction does not have to
+// stop everything else while it runs: the caller interleaves it with
+// other work. Only one job exists at a time, so no two compactions touch
+// the same tables. Inputs stay in the live version (and readable) until
+// the job installs its outputs.
+type compactionJob struct {
+	c          *compaction
+	m          *mergeIter
+	stripe     func(seq uint64) int
+	outputs    []*tableFile
+	w          *tableWriter
+	num        uint64
+	lastKey    []byte
+	lastStripe int
+}
+
+func (db *DB) newJob(c *compaction) *compactionJob {
 	var srcs []internalIter
 	for _, in := range c.inputs {
 		for _, tf := range in {
 			srcs = append(srcs, tf.t.iter())
 		}
 	}
-	m := newMergeIter(srcs)
+	// Snapshots taken after this point read at sequence numbers above
+	// every input version, so they cannot split a stripe of the inputs;
+	// snapshots released meanwhile only make the job keep a little more.
 	snaps := db.snapshotSeqs()
-	stripe := func(seq uint64) int { return sort.Search(len(snaps), func(i int) bool { return snaps[i] >= seq }) }
+	return &compactionJob{c: c, m: newMergeIter(srcs), lastStripe: -1,
+		stripe: func(seq uint64) int { return sort.Search(len(snaps), func(i int) bool { return snaps[i] >= seq }) }}
+}
 
-	var outputs []*tableFile
-	var w *tableWriter
-	var num uint64
-	finish := func() error {
-		info, err := w.finish()
-		if err == nil {
-			err = w.f.Sync()
-		}
-		if cerr := w.f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return err
-		}
-		outputs = append(outputs, &tableFile{num: num, info: info, refs: 1})
-		db.m.CompactionBytes += info.Size
-		w = nil
-		return nil
+// abort closes the job's open files. Its outputs were never named in the
+// manifest, so Open removes them.
+func (j *compactionJob) abort() {
+	if j.w != nil {
+		j.w.f.Close()
+		j.w = nil
 	}
-	cleanup := func() {
-		if w != nil {
-			w.f.Close()
-		}
-		for _, tf := range outputs {
-			if tf.t != nil {
-				tf.t.close()
-			}
+	for _, tf := range j.outputs {
+		if tf.t != nil {
+			tf.t.close()
 		}
 	}
+}
 
-	var lastKey []byte
-	lastStripe := -1
-	for ; m.valid(); m.next() {
-		k := m.key()
-		newKey := lastKey == nil || !bytes.Equal(k.ukey, lastKey)
+// finishTable closes the current output table and makes it durable.
+func (db *DB) finishTable(j *compactionJob) error {
+	info, err := j.w.finish()
+	if err == nil {
+		err = j.w.f.Sync()
+	}
+	if cerr := j.w.f.Close(); err == nil {
+		err = cerr
+	}
+	j.w = nil
+	if err != nil {
+		return err
+	}
+	j.outputs = append(j.outputs, &tableFile{num: j.num, info: info, refs: 1})
+	db.m.CompactionBytes += info.Size
+	return nil
+}
+
+// stepJob merges up to budget bytes of the job's input, and installs the
+// result when the input runs out. It reports whether the job finished.
+// On error the job is aborted.
+func (db *DB) stepJob(j *compactionJob, budget int64) (bool, error) {
+	fail := func(err error) (bool, error) {
+		j.abort()
+		return true, err
+	}
+	out := j.c.out
+	var done int64
+	for ; j.m.valid(); j.m.next() {
+		if done >= budget {
+			return false, nil // resume at this entry next time
+		}
+		k := j.m.key()
+		done += int64(len(k.ukey) + len(j.m.value()) + 16)
+		newKey := j.lastKey == nil || !bytes.Equal(k.ukey, j.lastKey)
 		if newKey {
-			lastKey, lastStripe = bytes.Clone(k.ukey), -1
+			j.lastKey, j.lastStripe = bytes.Clone(k.ukey), -1
 		}
-		s := stripe(k.seq)
-		if s == lastStripe {
+		s := j.stripe(k.seq)
+		if s == j.lastStripe {
 			continue // a newer version in the same stripe hides this one from every reader
 		}
-		lastStripe = s
+		j.lastStripe = s
 		if k.kind == KindDelete && s == 0 && (bugs.On(bugs.B13) || db.isBaseLevel(k.ukey, out)) { // B13: drop tombstones above the bottom level
 			continue
 		}
 		// Split outputs only between user keys, so a level never has one
 		// key in two tables.
-		if w != nil && newKey && w.estimatedSize() >= db.opts.TableSize {
-			if err := finish(); err != nil {
-				cleanup()
-				return err
+		if j.w != nil && newKey && j.w.estimatedSize() >= db.opts.TableSize {
+			if err := db.finishTable(j); err != nil {
+				return fail(err)
 			}
 		}
-		if w == nil {
-			num = db.nextFile
+		if j.w == nil {
+			j.num = db.nextFile
 			db.nextFile++
-			nf, err := db.fs.Create(db.path(tableName(num)))
+			nf, err := db.fs.Create(db.path(tableName(j.num)))
 			if err != nil {
-				cleanup()
-				return err
+				return fail(err)
 			}
-			w = newTableWriter(nf, defaultBloomK, defaultBlock)
+			j.w = newTableWriter(nf, defaultBloomK, defaultBlock)
 		}
-		if err := w.add(k, m.value()); err != nil {
-			cleanup()
-			return err
-		}
-	}
-	if err := m.err(); err != nil {
-		cleanup()
-		return err
-	}
-	if w != nil {
-		if err := finish(); err != nil {
-			cleanup()
-			return err
+		if err := j.w.add(k, j.m.value()); err != nil {
+			return fail(err)
 		}
 	}
+	if err := j.m.err(); err != nil {
+		return fail(err)
+	}
+	if j.w != nil {
+		if err := db.finishTable(j); err != nil {
+			return fail(err)
+		}
+	}
+	return true, db.install(j)
+}
+
+// install makes a finished job's outputs durable and live. Crash safety
+// follows the flush: outputs and the directory fsynced, then a manifest
+// edit that swaps inputs for outputs fsynced, and only then the inputs
+// deleted. A crash before the edit leaves unnamed outputs; after it,
+// unnamed inputs. Open deletes either.
+func (db *DB) install(j *compactionJob) error {
+	c, out, outputs := j.c, j.c.out, j.outputs
 	if len(outputs) > 0 {
 		if err := db.fs.SyncDir(db.dir); err != nil {
-			cleanup()
+			j.abort()
 			return err
 		}
 	}
 	for _, tf := range outputs {
 		t, err := openTable(db.fs, db.path(tableName(tf.num)))
 		if err != nil {
-			cleanup()
+			j.abort()
 			return err
 		}
 		tf.t = t
 	}
-
 	edit := versionEdit{nextFile: db.nextFile}
 	for i, in := range c.inputs {
 		for _, tf := range in {
@@ -595,7 +659,7 @@ func (db *DB) runCompaction(c *compaction) error {
 		edit.added = append(edit.added, tf.meta(out))
 	}
 	if err := appendEdit(db.manifest, edit); err != nil {
-		cleanup()
+		j.abort()
 		return err
 	}
 
@@ -626,6 +690,32 @@ func (db *DB) runCompaction(c *compaction) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// MaintainSome does up to budget bytes of compaction work: it advances
+// the compaction in progress, or starts the most urgent one. It reports
+// whether there was anything to do. With ManualMaintenance, calling it a
+// little at a time keeps every call short: a compaction rewriting tens of
+// megabytes no longer stalls the caller for seconds (optimisation A5).
+func (db *DB) MaintainSome(budget int64) (bool, error) {
+	if err := db.writable(); err != nil {
+		return false, err
+	}
+	if db.job == nil {
+		c := db.pickCompaction()
+		if c == nil {
+			return false, nil
+		}
+		db.job = db.newJob(c)
+	}
+	finished, err := db.stepJob(db.job, budget)
+	if finished {
+		db.job = nil
+	}
+	if err != nil {
+		return true, db.fail("compaction", err)
+	}
+	return true, nil
 }
 
 // checkLevels verifies that L1 and below are sorted and never overlap.

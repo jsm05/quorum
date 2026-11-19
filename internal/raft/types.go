@@ -100,6 +100,12 @@ type SnapshotMeta struct {
 type Snapshot struct {
 	Meta SnapshotMeta
 	Data []byte
+
+	// Lazy, if set and Data is nil, builds a snapshot when a follower
+	// first needs one: of the state as it is then, so its Meta may be
+	// newer than this one's. Leader side only; the driver uses it so that
+	// taking a checkpoint does not mean serialising the whole state.
+	Lazy func() Snapshot
 }
 
 // SnapshotChunk is one piece of a snapshot in transit.

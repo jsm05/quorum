@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"slices"
 	"strconv"
@@ -280,8 +281,17 @@ func (s *LsmSM) Apply(index, term uint64, data []byte) Result {
 	s.touched = s.touched[:0]
 	s.term = term
 	s.batch.Put(metaKey, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, index), term))
-	if s.err == nil {
-		s.setErr(s.db.Apply(s.batch))
+	for s.err == nil {
+		err := s.db.Apply(s.batch)
+		if !errors.Is(err, lsm.ErrWriteStall) {
+			s.setErr(err)
+			break
+		}
+		// L0 is full and compaction runs a step at a time (A5): finish it
+		// now. Rare: the steps normally keep up.
+		if _, err := s.db.MaintainSome(math.MaxInt64); err != nil {
+			s.setErr(err)
+		}
 	}
 	s.batch = nil
 	return r
@@ -293,6 +303,22 @@ func encodeSession(id uint64, s *session) []byte {
 		panic(fmt.Sprintf("kv: session %d: %v", id, err))
 	}
 	return b
+}
+
+// MaintenanceBudget is how much compaction work one Maintain call does:
+// small enough that a loop turn stays short, large enough to keep up.
+const MaintenanceBudget = 64 << 10
+
+// Maintain advances compaction by a bounded step when the engine runs
+// with ManualMaintenance (A5); otherwise compaction happens inside Apply
+// and this does nothing.
+func (s *LsmSM) Maintain() {
+	if !s.opts.ManualMaintenance || s.err != nil {
+		return
+	}
+	if _, err := s.db.MaintainSome(MaintenanceBudget); err != nil {
+		s.setErr(err)
+	}
 }
 
 // AppliedTerm returns the term of the entry at the applied index.

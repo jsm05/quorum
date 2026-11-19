@@ -75,11 +75,17 @@ type Config struct {
 	// restart, and a stale hint is safe. Found by profiling the leader at
 	// M13: it fsynced once per follower acknowledgement just to record the
 	// new commit index (optimisation A4).
-	LazyCommit  bool
-	Dir         string // ["raft"]
-	WAL         wal.Options
-	MaxSessions int    // [kv.DefaultMaxSessions]
-	SnapDir     string // ["snap"] (mem engine)
+	LazyCommit bool
+
+	// LazySnapshot gives Raft a snapshot that is serialised only when a
+	// follower needs one, instead of at every checkpoint and every start.
+	// With an LSM holding 100 MB, serialising froze the loop for about
+	// 2 s each time (optimisation A6, found by the loop-turn histogram).
+	LazySnapshot bool
+	Dir          string // ["raft"]
+	WAL          wal.Options
+	MaxSessions  int    // [kv.DefaultMaxSessions]
+	SnapDir      string // ["snap"] (mem engine)
 
 	// Engine picks the state machine: EngineMem (default) or EngineLSM,
 	// which lives in EngineDir ["sm"] with options LSM.
@@ -168,11 +174,15 @@ func Start(cfg Config, env Env, obs Observer) (*Node, error) {
 	}
 	var snap *raft.Snapshot
 	if meta.Index > 0 {
-		data, err := sm.Snapshot()
-		if err != nil {
-			return nil, fmt.Errorf("node %d: snapshot at start: %w", cfg.ID, err)
+		if cfg.LazySnapshot {
+			snap = &raft.Snapshot{Meta: meta, Lazy: lazySnapshot(sm)}
+		} else {
+			data, err := sm.Snapshot()
+			if err != nil {
+				return nil, fmt.Errorf("node %d: snapshot at start: %w", cfg.ID, err)
+			}
+			snap = &raft.Snapshot{Meta: meta, Data: data}
 		}
-		snap = &raft.Snapshot{Meta: meta, Data: data}
 	}
 	w, rp, err := wal.Open(env.FS(), cfg.Dir, cfg.WAL)
 	if err != nil {
@@ -337,6 +347,15 @@ func (n *Node) drain() {
 	if len(n.reads) > 0 && n.raft.Status().Role != raft.Leader {
 		n.failReads()
 	}
+	// One bounded step of compaction per drain (with lsm ManualMaintenance,
+	// optimisation A5): between Readys, never inside one, so no client waits
+	// behind a whole compaction.
+	if !n.dead && !n.persisting {
+		n.sm.Maintain()
+		if err := n.sm.Err(); err != nil {
+			n.die(err)
+		}
+	}
 }
 
 // maybeSnapshot checkpoints the state machine once enough entries have
@@ -351,11 +370,16 @@ func (n *Node) maybeSnapshot() error {
 	if err := n.sm.Checkpoint(); err != nil {
 		return err
 	}
-	data, err := n.sm.Snapshot()
-	if err != nil {
-		return err
+	snap := raft.Snapshot{Meta: raft.SnapshotMeta{Index: idx, Term: n.sm.AppliedTerm()}}
+	if n.cfg.LazySnapshot {
+		snap.Lazy = lazySnapshot(n.sm)
+	} else {
+		data, err := n.sm.Snapshot()
+		if err != nil {
+			return err
+		}
+		snap.Data = data
 	}
-	snap := raft.Snapshot{Meta: raft.SnapshotMeta{Index: idx, Term: n.sm.AppliedTerm()}, Data: data}
 	if err := n.rewriteWAL(idx); err != nil {
 		return err
 	}
@@ -366,6 +390,20 @@ func (n *Node) maybeSnapshot() error {
 		n.raft.Compact(max(idx-n.cfg.TrailingEntries, st.SnapIndex))
 	}
 	return nil
+}
+
+// lazySnapshot returns a function that serialises the state machine as it
+// is when called, with its applied index and term as the snapshot point.
+// The log behind that point is still there (it is applied, so at or after
+// any checkpoint the log was cut at), so a follower can continue from it.
+func lazySnapshot(sm StateMachine) func() raft.Snapshot {
+	return func() raft.Snapshot {
+		data, err := sm.Snapshot()
+		if err != nil {
+			panic(fmt.Sprintf("node: serialise snapshot: %v", err)) // the engine is broken; nothing sensible to send
+		}
+		return raft.Snapshot{Meta: raft.SnapshotMeta{Index: sm.Applied(), Term: sm.AppliedTerm()}, Data: data}
+	}
 }
 
 // install restores the state machine from a snapshot received from the

@@ -86,7 +86,8 @@ type DB struct {
 	closed bool
 	failed error // a write failed part way; the DB refuses further writes
 
-	flushes int // memtable flushes since Open
+	job     *compactionJob // incremental compaction in progress (MaintainSome)
+	flushes int            // memtable flushes since Open
 	m       Metrics
 }
 
@@ -542,6 +543,10 @@ func (db *DB) Close() error {
 
 func (db *DB) closeFiles() error {
 	var errs []error
+	if db.job != nil {
+		db.job.abort()
+		db.job = nil
+	}
 	if db.wal != nil {
 		errs = append(errs, db.wal.Close())
 	}

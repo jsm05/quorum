@@ -517,6 +517,7 @@ func (r *Raft) startSnapshot(to ID, pr *progress) {
 	if r.snap == nil {
 		panic("raft: log compacted without a snapshot to send")
 	}
+	r.materializeSnapshot()
 	pr.state = sendingSnapshot
 	pr.snapIndex = r.snap.Meta.Index
 	pr.snapOffset = 0
@@ -526,6 +527,7 @@ func (r *Raft) startSnapshot(to ID, pr *progress) {
 // sendSnapChunk sends the chunk at pr.snapOffset. If a newer snapshot was
 // taken meanwhile, the transfer starts over with it.
 func (r *Raft) sendSnapChunk(to ID, pr *progress) {
+	r.materializeSnapshot()
 	if pr.snapIndex != r.snap.Meta.Index {
 		pr.snapIndex, pr.snapOffset = r.snap.Meta.Index, 0
 	}
@@ -562,6 +564,18 @@ func (r *Raft) handleSnapResponse(m Message) {
 		pr.snapIndex, pr.snapOffset = r.snap.Meta.Index, 0
 	}
 	r.sendSnapChunk(m.From, pr)
+}
+
+// materializeSnapshot builds a lazy snapshot's data on first use.
+func (r *Raft) materializeSnapshot() {
+	if r.snap.Data != nil || r.snap.Lazy == nil {
+		return
+	}
+	s := r.snap.Lazy()
+	if s.Meta.Index < r.snap.Meta.Index {
+		panic("raft: lazy snapshot older than the one it replaces")
+	}
+	r.snap = &s
 }
 
 // SetSnapshot records the latest local snapshot. The leader sends it to

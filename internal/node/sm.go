@@ -25,6 +25,7 @@ type StateMachine interface {
 	Checkpoint() error                      // make everything applied durable
 	Restore(term uint64, data []byte) error // replace the state, durably
 	Err() error                             // a storage error; the node must stop
+	Maintain()                              // a bounded step of background work (compaction)
 	Close() error
 }
 
@@ -77,6 +78,7 @@ func (e *memEngine) Apply(index, term uint64, data []byte) kv.Result {
 func (e *memEngine) AppliedTerm() uint64       { return e.term }
 func (e *memEngine) Snapshot() ([]byte, error) { return e.MemSM.Snapshot(), nil }
 func (e *memEngine) Err() error                { return nil }
+func (e *memEngine) Maintain()                 {}
 func (e *memEngine) Close() error              { return nil }
 
 func (e *memEngine) Checkpoint() error {
