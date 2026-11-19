@@ -281,20 +281,28 @@ func (s *LsmSM) Apply(index, term uint64, data []byte) Result {
 	s.touched = s.touched[:0]
 	s.term = term
 	s.batch.Put(metaKey, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, index), term))
-	for s.err == nil {
-		err := s.db.Apply(s.batch)
-		if !errors.Is(err, lsm.ErrWriteStall) {
-			s.setErr(err)
-			break
-		}
-		// L0 is full and compaction runs a step at a time (A5): finish it
-		// now. Rare: the steps normally keep up.
-		if _, err := s.db.MaintainSome(math.MaxInt64); err != nil {
-			s.setErr(err)
-		}
+	if s.err == nil {
+		s.setErr(applyBatch(s.db, s.batch))
 	}
 	s.batch = nil
 	return r
+}
+
+// applyBatch writes b. When L0 is full and compaction runs a step at a time
+// (A5, ManualMaintenance), Apply refuses with ErrWriteStall; finish the
+// compaction now and retry. Rare in Apply, where the steps between loop
+// turns normally keep up; certain in Restore, which writes a whole snapshot
+// at once.
+func applyBatch(db *lsm.DB, b *lsm.Batch) error {
+	for {
+		err := db.Apply(b)
+		if !errors.Is(err, lsm.ErrWriteStall) {
+			return err
+		}
+		if _, err := db.MaintainSome(math.MaxInt64); err != nil {
+			return err
+		}
+	}
 }
 
 func encodeSession(id uint64, s *session) []byte {
@@ -443,7 +451,7 @@ func (s *LsmSM) Restore(term uint64, data []byte) error {
 	b := &lsm.Batch{}
 	flush := func(force bool) error {
 		if b.Len() >= 256 || (force && b.Len() > 0) {
-			if err := db.Apply(b); err != nil {
+			if err := applyBatch(db, b); err != nil {
 				return err
 			}
 			b = &lsm.Batch{}

@@ -374,7 +374,14 @@ func TestRestoreLargeSnapshotWithManualMaintenance(t *testing.T) {
 	if sm.Hash() != src.Hash() || sm.Applied() != src.Applied() {
 		t.Fatalf("restored applied %d, want %d; hashes equal %v", sm.Applied(), src.Applied(), sm.Hash() == src.Hash())
 	}
-	if l0 := sm.EngineMetrics().FilesPerLevel[0]; l0 >= 12 {
-		t.Fatalf("restore left %d L0 tables", l0)
+	// The restored engine keeps taking writes (L0 may be at its limit).
+	for i := 6001; i <= 7000; i++ {
+		cmd := Encode(Command{Kind: CmdPut, Key: fmt.Sprintf("k%05d", i), Item: Item{"v": N(int64(i)), "pad": S(pad)}})
+		src.Apply(uint64(i), cmd)
+		sm.Apply(uint64(i), 2, cmd)
+		mustT(t, sm.Err())
+	}
+	if sm.Hash() != src.Hash() {
+		t.Fatal("writes after the restore diverged from MemSM")
 	}
 }
