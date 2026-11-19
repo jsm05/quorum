@@ -50,3 +50,24 @@ func TestOpenLoopAchievesRate(t *testing.T) {
 		t.Fatalf("p50 %.2f ms for a 2 ms operation", r.Latency.P50)
 	}
 }
+
+func TestOpenLoopByClass(t *testing.T) {
+	op := func(ctx context.Context, w int) error {
+		if w%2 == 0 {
+			SetClass(ctx, "read")
+			time.Sleep(time.Millisecond)
+		} else {
+			SetClass(ctx, "write")
+			time.Sleep(20 * time.Millisecond)
+		}
+		return nil
+	}
+	r := OpenLoop(context.Background(), 200, 2, 0, time.Second, 1, op)
+	rd, wr := r.ByClass["read"], r.ByClass["write"]
+	if rd.Count == 0 || wr.Count == 0 || rd.Count+wr.Count != r.Latency.Count {
+		t.Fatalf("classes %+v, total %d", r.ByClass, r.Latency.Count)
+	}
+	if rd.P50 >= wr.P50 {
+		t.Fatalf("read p50 %v not below write p50 %v", rd.P50, wr.P50)
+	}
+}

@@ -58,8 +58,10 @@ func (w *Workload) Op() Op {
 			err = w.debit(ctx, i, rng)
 		case "W2":
 			if rng.IntN(2) == 0 {
+				SetClass(ctx, "read")
 				_, _, err = w.cl.Get(ctx, key(rng.IntN(w.keys)))
 			} else {
+				SetClass(ctx, "write")
 				err = w.debit(ctx, i, rng)
 			}
 		case "W3":

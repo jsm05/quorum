@@ -78,6 +78,19 @@ type OpenResult struct {
 	Ops           uint64  `json:"ops"`
 	Errors        uint64  `json:"errors"`
 	Latency       Summary `json:"latency"` // from the scheduled arrival time
+	// ByClass splits Latency by the class an operation named with SetClass
+	// (W2: "read" and "write"). Empty when no operation named one.
+	ByClass map[string]Summary `json:"by_class,omitempty"`
+}
+
+type classKey struct{}
+
+// SetClass names the class of the operation running under ctx, so OpenLoop
+// can report its latency separately. A no-op outside OpenLoop.
+func SetClass(ctx context.Context, class string) {
+	if p, ok := ctx.Value(classKey{}).(*string); ok {
+		*p = class
+	}
 }
 
 // OpenLoop sends requests as a seeded Poisson process at rate per second,
@@ -111,6 +124,7 @@ func OpenLoop(ctx context.Context, rate float64, workers int, warmup, measure ti
 	}()
 	var mu sync.Mutex
 	var total Hist
+	classes := map[string]*Hist{}
 	var ops, errs, inWindow atomic.Uint64
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
@@ -118,8 +132,12 @@ func OpenLoop(ctx context.Context, rate float64, workers int, warmup, measure ti
 		go func(w int) {
 			defer wg.Done()
 			var h Hist
+			mine := map[string]*Hist{}
+			var class string
+			cctx := context.WithValue(ctx, classKey{}, &class)
 			for due := range arrivals {
-				err := op(ctx, w)
+				class = ""
+				err := op(cctx, w)
 				done := time.Now()
 				if due.Before(from) {
 					continue
@@ -133,14 +151,32 @@ func OpenLoop(ctx context.Context, rate float64, workers int, warmup, measure ti
 				}
 				ops.Add(1)
 				h.Record(done.Sub(due))
+				if class != "" {
+					if mine[class] == nil {
+						mine[class] = &Hist{}
+					}
+					mine[class].Record(done.Sub(due))
+				}
 			}
 			mu.Lock()
 			total.Merge(&h)
+			for c, ch := range mine {
+				if classes[c] == nil {
+					classes[c] = &Hist{}
+				}
+				classes[c].Merge(ch)
+			}
 			mu.Unlock()
 		}(w)
 	}
 	wg.Wait()
 	r := OpenResult{TargetRate: rate, Ops: ops.Load(), Errors: errs.Load(), Latency: total.Summary()}
+	if len(classes) > 0 {
+		r.ByClass = map[string]Summary{}
+		for c, ch := range classes {
+			r.ByClass[c] = ch.Summary()
+		}
+	}
 	r.AchievedRate = float64(inWindow.Load()) / measure.Seconds()
 	r.ScheduledRate = float64(scheduled.Load()) / measure.Seconds()
 	// Requests due in the last moments finish just after the window, so
