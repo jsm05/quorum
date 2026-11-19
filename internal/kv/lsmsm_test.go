@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"github.com/jsm05/quorum/internal/lsm"
@@ -348,5 +349,32 @@ func TestSessionsSurviveReopen(t *testing.T) {
 				t.Fatalf("seed %d index %d after reopen: %+v vs %+v", seed, idx, a, b)
 			}
 		}
+	}
+}
+
+// Found by the M13 W3 benchmark: with step compaction (A5) the engine runs
+// with ManualMaintenance, so its Apply returns ErrWriteStall when L0 is full.
+// Restore writes the whole snapshot through Apply into a fresh engine and
+// must finish compaction itself instead of failing the install.
+func TestRestoreLargeSnapshotWithManualMaintenance(t *testing.T) {
+	src := NewMemSM(5)
+	pad := strings.Repeat("x", 200)
+	for i := 1; i <= 6000; i++ {
+		r := src.Apply(uint64(i), Encode(Command{Kind: CmdPut, Key: fmt.Sprintf("k%05d", i), Item: Item{"v": N(int64(i)), "pad": S(pad)}}))
+		if r.Status != StatusOK {
+			t.Fatalf("source apply %d: %+v", i, r)
+		}
+	}
+	snap := src.Snapshot()
+	opts := tinyLSM()
+	opts.ManualMaintenance = true
+	sm, err := OpenLsmSM(newCrashFS(1), smDir, 5, opts)
+	mustT(t, err)
+	mustT(t, sm.Restore(2, snap))
+	if sm.Hash() != src.Hash() || sm.Applied() != src.Applied() {
+		t.Fatalf("restored applied %d, want %d; hashes equal %v", sm.Applied(), src.Applied(), sm.Hash() == src.Hash())
+	}
+	if l0 := sm.EngineMetrics().FilesPerLevel[0]; l0 >= 12 {
+		t.Fatalf("restore left %d L0 tables", l0)
 	}
 }
