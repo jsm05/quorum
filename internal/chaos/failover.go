@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jsm05/quorum/client"
+	"github.com/jsm05/quorum/internal/raft"
 )
 
 // FailoverConfig is the failover benchmark (EVAL 6).
@@ -128,12 +129,12 @@ func Failover(cfg FailoverConfig) ([]Trial, error) {
 	rng := rand.New(rand.NewPCG(cfg.Seed, 4))
 	var trials []Trial
 	for t := 0; t < cfg.Trials; t++ {
-		if err := c.converged(30 * time.Second); err != nil {
-			return trials, fmt.Errorf("trial %d: %w", t, err)
-		}
 		lead, err := c.waitLeader(15 * time.Second)
 		if err != nil {
 			return trials, err
+		}
+		if err := c.caughtUp(lead, 60*time.Second); err != nil {
+			return trials, fmt.Errorf("trial %d: %w", t, err)
 		}
 		st, _ := c.status(lead)
 		time.Sleep(time.Duration(rng.Int64N(int64(time.Second)))) // land anywhere between heartbeats
@@ -184,6 +185,32 @@ func Failover(cfg FailoverConfig) ([]Trial, error) {
 		}
 	}
 	return trials, nil
+}
+
+// caughtUp waits until every node has applied everything the leader had
+// committed when the wait began. Under the background load the state hashes
+// never match at one instant, so this is the failover benchmark's version of
+// "all nodes are caught up" (EVAL 6); the chaos runs keep the hash check.
+func (c *cluster) caughtUp(lead raft.ID, timeout time.Duration) error {
+	st, err := c.status(lead)
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		behind := 0
+		for _, id := range c.ids {
+			s, err := c.status(id)
+			if err != nil || s.Applied < st.Commit {
+				behind++
+			}
+		}
+		if behind == 0 {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fmt.Errorf("nodes not caught up to %d after %v", st.Commit, timeout)
 }
 
 func msSince(a, b time.Time) float64 { return float64(b.Sub(a).Microseconds()) / 1000 }
