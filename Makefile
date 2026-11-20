@@ -9,7 +9,7 @@ SYSTEM  ?= toy-single
 PROFILE ?= net
 NODES   ?= 3
 
-.PHONY: chaos cluster cluster-stop cluster-wipe test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results bugs bugs-results
+.PHONY: demo bench-reference headline-sim bug chaos cluster cluster-stop cluster-wipe test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results bugs bugs-results
 
 ## test: unit, table and model tests with the race detector
 test:
@@ -73,3 +73,20 @@ cluster-wipe:
 RUNS ?= 20
 chaos:
 	$(GO) run ./cmd/quorum-chaos --runs $(RUNS) --out out/chaos.jsonl --artifacts out/chaos
+
+## headline-sim: full-stack simulation on the LSM engine, e.g. make headline-sim SEEDS=1-200
+headline-sim:
+	$(GO) run ./cmd/quorum-sim --system raft-kv --profile headline --engine lsm --seeds $(SEEDS)
+
+## bug: turn on one planted bug and run seeds until the checker catches it, e.g. make bug BUG=B01
+BUG ?= B01
+bug:
+	QUORUM_ONLY=$(BUG) QUORUM_ENGINE=lsm $(GO) test -tags quorum_bugs -count=1 -run TestPlantedBugs -v ./internal/raftsim/
+
+## demo: the 90-second demo from the README
+demo:
+	./scripts/demo.sh
+
+## bench-reference: every M13 benchmark at full EVAL durations (about 2 hours)
+bench-reference:
+	./scripts/bench-reference.sh

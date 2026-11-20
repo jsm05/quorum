@@ -208,21 +208,23 @@ Throughput (W1):
 
 | Nodes | Config | Peak writes/s (median, min to max) | Best `C` |
 |---|---|---|---|
-| 3 | L | | |
-| 3 | D | | |
-| 5 | L | | |
-| 5 | D | | |
+| 3 | L | 1,514 (1,421 to 1,630) | 512 |
+| 3 | D | 1,774 (1,717 to 1,874) | 512 |
+| 5 | L | 1,063 (1,007 to 1,070) | 128 |
+| 5 | D | 1,211 (1,205 to 1,219) | 512 |
 
 Latency (W1, config D, milliseconds):
 
 | Nodes | Load | p50 | p95 | p99 | p99.9 | max |
 |---|---|---|---|---|---|---|
-| 3 | 25% | | | | | |
-| 3 | 50% | | | | | |
-| 3 | 75% | | | | | |
-| 5 | 25% | | | | | |
-| 5 | 50% | | | | | |
-| 5 | 75% | | | | | |
+| 3 | 25% | 3.5 | 10 | 79 | 114 | 129 |
+| 3 | 50% | 3.9 | 264 | 387 | 481 | 525 |
+| 3 | 75% | 13.1 | 545 | 643 | 725 | 819 (runs invalid: under 99% of the schedule) |
+| 5 | 25% | 3.9 | 33 | 81 | 173 | 205 |
+| 5 | 50% | 4.6 | 569 | 766 | 831 | 925 |
+| 5 | 75% | 14.8 | 872 | 987 | 1,286 | 1,513 |
+
+Filled with workspace smoke numbers at M13 (2 shared vCPUs, shortened durations; `results/m13/performance.md`). The reference-rig run is `make bench-reference`.
 
 **The README headline for performance** is: peak writes/s and p99 at 50% load, at 3 and 5 nodes, config D, workload W1.
 
@@ -232,11 +234,17 @@ All at 3 nodes, config D, W1. Throughput at `C = 128`. Latency open loop at 50% 
 
 | Variant | Change | Peak writes/s | p50 | p99 | Fault suite rerun |
 |---|---|---|---|---|---|
-| A0 | Baseline as built at M11: natural group commit, leader fsyncs then sends, LSM WAL on | | | | |
-| A1 | Group commit off (one entry per fsync). Shows what batching is worth. Not shipped. | | | | not needed |
-| A2 | Leader sends AppendEntries before its own fsync completes | | | | 10,000 seeds + 15 bugs |
-| A3 | LSM WAL off in Raft mode (the Raft log is the WAL) | | | | 10,000 seeds + 15 bugs |
-| Final | A0 + A2 + A3 | | | | 10,000 seeds + 15 bugs |
+| A0 | Baseline as built at M11: natural group commit, leader fsyncs then sends, LSM WAL on | 729 | 4.8 | 2,040 | |
+| A1 | Group commit off (one entry per fsync). Shows what batching is worth. Not shipped. | 748 | 4.7 | 3,228 | not needed |
+| A2 | Leader sends AppendEntries before its own fsync completes | 763 | 4.4 | 2,802 | 10,000 Ok, 15 of 15 (`afb037c`) |
+| A3 | LSM WAL off in Raft mode (the Raft log is the WAL) | 869 | 4.7 | 2,638 | 10,000 Ok (9,999 valid), 15 of 15 (`0e1a7a3`) |
+| A4 | Added at M13 after profiling: no hard-state fsync when only Commit moved | 1,431 | 4.1 | 1,516 | 10,000 Ok, 15 of 15 (`9ed4f12`; turned on in `73c56aa`, suite rerun after a checker fix) |
+| Final | A0 + A2 + A3 (+ A4) | 1,408 | 8.4 | 1,679 | |
+| A5 | Added at M13: compaction in bounded steps between loop turns | 1,389 | 8.4 | 2,114 | 10,000 Ok, 15 of 15 (`fa640cb`) |
+| A6 | Added at M13: snapshot data built only when a follower needs it | 1,872 | 3.5 | 194 | 10,000 Ok, 15 of 15 (`db5d90f`) |
+| Shipped | A2 + A3 + A4 + A5 + A6 | 1,944 | 3.5 | 46 | the A6 row; plus the Restore fix (`afd17d5`) |
+
+Workspace smoke numbers, 365 writes/s open loop for every variant (50% of A0's peak). Details: `results/m13/ablations.md`, `results/m13/suites/`.
 
 An optimisation only ships if its fault-suite cell is green on the commit that enables it.
 
@@ -293,26 +301,26 @@ Rig assumed: 8 vCPU cloud VM with local NVMe. "Off by" gets filled in at M13 and
 
 | Metric | Prediction | Why I think so | Result | Off by |
 |---|---|---|---|---|
-| Peak W1, 3 nodes, L | 12,000 writes/s | One fsync of about 0.5 ms can carry a batch of 100+, so the bound is CPU in JSON and HTTP | | |
-| Peak W1, 3 nodes, D | 11,000 writes/s | Delay adds latency, batching absorbs most of it | | |
-| Peak W1, 5 nodes, D | 8,500 writes/s | Leader sends to 4 followers instead of 2 | | |
-| p99 at 50%, 3 nodes, D | 12 ms | 1 ms round trip + 2 fsyncs + queueing | | |
-| p99 at 50%, 5 nodes, D | 15 ms | Waits for the second-fastest of four | | |
-| p99.9 at 50%, 3 nodes, D | 40 ms | Garbage collection and compaction stalls | | |
+| Peak W1, 3 nodes, L | 12,000 writes/s | One fsync of about 0.5 ms can carry a batch of 100+, so the bound is CPU in JSON and HTTP | 1,514 (workspace) | −87%. Wrong rig (2 shared vCPUs, not 8) and wrong model: the bound is CPU across all three nodes and the load generator, not the leader's JSON |
+| Peak W1, 3 nodes, D | 11,000 writes/s | Delay adds latency, batching absorbs most of it | 1,774 (workspace) | −84%. Same reasons. Also wrong in direction: D beat L, because the delay makes batches bigger and CPU is the limit |
+| Peak W1, 5 nodes, D | 8,500 writes/s | Leader sends to 4 followers instead of 2 | 1,211 (workspace) | −86%. The 3-to-5 drop was −32%, against −23% predicted |
+| p99 at 50%, 3 nodes, D | 12 ms | 1 ms round trip + 2 fsyncs + queueing | 387 ms (workspace) | 32x. p50 was 3.9 ms, close to the model; the tail is commit wait not explained by fsync or loop turns (results/m13/performance.md) |
+| p99 at 50%, 5 nodes, D | 15 ms | Waits for the second-fastest of four | 766 ms (workspace) | 51x. Same tail |
+| p99.9 at 50%, 3 nodes, D | 40 ms | Garbage collection and compaction stalls | 481 ms (workspace) | 12x |
 | Failover p50 | 0.5 s | About 375 ms until the first timer fires, plus election, plus one client backoff | | |
 | Failover p99 | 1.3 s | Timer near 590 ms plus a long backoff | | |
-| A1, group commit off | Peak falls to about 1,000 writes/s | One fsync per write | | |
-| A2, send before fsync | p50 down 20%, peak up 5% | Disk and network overlap instead of adding | | |
-| A3, LSM WAL off | Peak up 30%, p99 down 15% | One fsync per batch instead of two | | |
-| Bloom false positive rate | 0.9% | Theory says 0.82% | | |
-| Write amplification | 10 | Leveled, 10x per level, about 3 levels at this size | | |
-| Space amplification | 1.3 | | | |
-| Simulation speed | 150 ms median per run, 10,000 seeds in about 15 minutes on 2 cores | | | |
-| Seeds to detect, typical planted bug | Under 50 | Most are hit by any crash or partition | | |
-| Seeds to detect, B04 | Over 1,000, or scripted only | Needs a specific interleaving | | |
-| Unknown-outcome rate, mode A | 5% | | | |
-| Unknown-outcome rate, mode B | 0.3% | Only writes that outlast the 10 s deadline | | |
-| Peak W1 in the chat workspace | 2,500 writes/s | 2 shared vCPUs, smoke test only | | |
+| A1, group commit off | Peak falls to about 1,000 writes/s | One fsync per write | 748 vs 729 at A0; 1,550 vs 1,724 on the shipped config | Missed. Batching was not the limit: fsync is 0.2 to 0.4 ms here and the leader was CPU-bound. −10% on the shipped config |
+| A2, send before fsync | p50 down 20%, peak up 5% | Disk and network overlap instead of adding | p50 4.8 to 4.4 ms (−8%), peak 729 to 763 (+5%) | Peak right, p50 half the predicted gain: the fsync it overlaps is only 0.24 ms |
+| A3, LSM WAL off | Peak up 30%, p99 down 15% | One fsync per batch instead of two | Peak 729 to 869 (+19%), p99 2,040 to 2,638 ms (+29%) | Peak 11 points short; p99 wrong direction, but at A0 the tail was loop stalls (A5, A6 fixed those), so A3's p99 is noise on top of them |
+| Bloom false positive rate | 0.9% | Theory says 0.82% | 0.825% (M8) | −0.075 points; theory said 0.82% |
+| Write amplification | 10 | Leveled, 10x per level, about 3 levels at this size | 4.75 (W1, M13); 8.73 (M9 engine benchmark) | Half. Most W1 writes overwrite the same 100,000 keys, so compaction drops old versions early |
+| Space amplification | 1.3 | | 1.26 | Close |
+| Simulation speed | 150 ms median per run, 10,000 seeds in about 15 minutes on 2 cores | | 214 to 227 ms median (full stack on LSM); 10,000 seeds in about 25 minutes on 2 cores, sharing them with the planted-bug test | +45% per run. The LSM engine under every node costs more than the planning estimate assumed |
+| Seeds to detect, typical planted bug | Under 50 | Most are hit by any crash or partition | Seed 1 for 6 of the 11 caught by random seeds; then 4, 14, 44, 82 and 937 | Right for 9 of 11; B08 (82) and B12 (937) took longer |
+| Seeds to detect, B04 | Over 1,000, or scripted only | Needs a specific interleaving | Seed 1,644 at M10; scripted only since A6 | Right |
+| Unknown-outcome rate, mode A | 5% | | Not measured | The single-attempt client mode was not built (EVAL 4) |
+| Unknown-outcome rate, mode B | 0.3% | Only writes that outlast the 10 s deadline | 0% (0 of 2,516,306 operations, M12) | Better than predicted: no fault in the campaign outlasted the deadline |
+| Peak W1 in the chat workspace | 2,500 writes/s | 2 shared vCPUs, smoke test only | 1,774 (729 before the optimisations) | −29% |
 
 ## 9. Cost model inputs
 
