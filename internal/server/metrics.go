@@ -74,6 +74,7 @@ func (m *metrics) write(w io.Writer, st api.Status, ts TransportStats) {
 	fmt.Fprintf(w, "# TYPE quorum_proposals_throttled_total counter\nquorum_proposals_throttled_total %d\n", m.throttled.Load())
 	fmt.Fprintf(w, "# TYPE quorum_loop_dropped_messages_total counter\nquorum_loop_dropped_messages_total %d\n", m.loopDrops.Load())
 	fmt.Fprintf(w, "# TYPE quorum_transport_sent_total counter\nquorum_transport_sent_total %d\n", ts.Sent)
+	fmt.Fprintf(w, "# TYPE quorum_transport_sent_bytes_total counter\nquorum_transport_sent_bytes_total %d\n", ts.SentBytes)
 	fmt.Fprintf(w, "# TYPE quorum_transport_received_total counter\nquorum_transport_received_total %d\n", ts.Received)
 	fmt.Fprintf(w, "# TYPE quorum_transport_dropped_total counter\nquorum_transport_dropped_total %d\n", ts.Dropped)
 	fmt.Fprintf(w, "# TYPE quorum_transport_bad_frames_total counter\nquorum_transport_bad_frames_total %d\n", ts.BadFrames)

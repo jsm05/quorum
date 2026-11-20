@@ -95,6 +95,40 @@ type Suite struct {
 	Open     []OpenRun            `json:"open"`
 	Profile  string               `json:"profile,omitempty"`
 	Engine   *EngineDelta         `json:"leader_engine,omitempty"`
+	Repl     *Replication         `json:"replication,omitempty"`
+}
+
+// Replication is what the leader sent to its peers per committed entry
+// during the suite's runs (EVAL 9, bytes replicated per write). Empty if
+// the leader changed.
+type Replication struct {
+	Bytes         int64   `json:"bytes_sent"`
+	Entries       uint64  `json:"entries_committed"`
+	BytesPerEntry float64 `json:"bytes_per_entry"`
+}
+
+// replSample reads the leader's bytes sent to peers and its commit index.
+func replSample(c *bench.Cluster) (lead int, bytes int64, commit uint64, err error) {
+	if lead, err = c.Leader(60 * time.Second); err != nil {
+		return
+	}
+	text, err := c.Metrics(lead)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if v, ok := strings.CutPrefix(line, "quorum_transport_sent_bytes_total "); ok {
+			bytes, err = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if err != nil {
+				return
+			}
+		}
+	}
+	st, err := c.Status(lead)
+	if err != nil {
+		return
+	}
+	return lead, bytes, st.Commit, nil
 }
 
 // EngineDelta is the leader engine's work during the suite's runs
@@ -204,6 +238,7 @@ func suite(args []string, stdout io.Writer) error {
 	}
 	engineStart, _ := engineReport(c)
 	engineT0 := time.Now()
+	lead0, bytes0, commit0, replErr := replSample(c)
 	maxWorkers := max(slices.Max(counts), *workers)
 	w, err := bench.NewWorkload(ctx, *workload, cl, maxWorkers, keys, 1)
 	if err != nil {
@@ -305,6 +340,11 @@ func suite(args []string, stdout io.Writer) error {
 		}
 		s.Engine = d
 		logf("leader engine during the runs: write amp %.2f, space amp %.2f, files per level %v", d.WriteAmp, d.SpaceAmp, d.FilesPerLevel)
+	}
+	if lead1, bytes1, commit1, err := replSample(c); err == nil && replErr == nil && lead1 == lead0 && commit1 > commit0 {
+		s.Repl = &Replication{Bytes: bytes1 - bytes0, Entries: commit1 - commit0}
+		s.Repl.BytesPerEntry = float64(s.Repl.Bytes) / float64(s.Repl.Entries)
+		logf("leader sent %.0f bytes to its peers per committed entry", s.Repl.BytesPerEntry)
 	}
 	b, _ := json.Marshal(s)
 	if *out != "" {

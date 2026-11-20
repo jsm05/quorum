@@ -30,6 +30,7 @@ type TransportConfig struct {
 // TransportStats counts what the transport did.
 type TransportStats struct {
 	Sent, Received, Dropped, BadFrames, Dials int64
+	SentBytes                                 int64
 }
 
 // Transport carries Raft messages over TCP. Each peer has one outbound
@@ -49,6 +50,7 @@ type Transport struct {
 	inbound map[net.Conn]struct{}
 
 	sent, received, dropped, badFrames, dials atomic.Int64
+	sentBytes                                 atomic.Int64 // frame payload bytes written to peers
 }
 
 type peer struct {
@@ -116,7 +118,7 @@ func (t *Transport) Send(m raft.Message) {
 // Stats returns the counters.
 func (t *Transport) Stats() TransportStats {
 	return TransportStats{Sent: t.sent.Load(), Received: t.received.Load(), Dropped: t.dropped.Load(),
-		BadFrames: t.badFrames.Load(), Dials: t.dials.Load()}
+		BadFrames: t.badFrames.Load(), Dials: t.dials.Load(), SentBytes: t.sentBytes.Load()}
 }
 
 // writer keeps one connection to p open and writes queued messages to it.
@@ -171,10 +173,12 @@ func (t *Transport) pump(p *peer, conn net.Conn) {
 			}
 		}
 		conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		if err := writeFrame(w, EncodeMessage(q.m)); err != nil {
+		frame := EncodeMessage(q.m)
+		if err := writeFrame(w, frame); err != nil {
 			return
 		}
 		t.sent.Add(1)
+		t.sentBytes.Add(int64(len(frame)))
 		if len(p.q) == 0 {
 			if err := w.Flush(); err != nil {
 				return
