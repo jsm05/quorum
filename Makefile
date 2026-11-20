@@ -8,6 +8,7 @@ SEED    ?= 1
 SYSTEM  ?= toy-single
 PROFILE ?= net
 NODES   ?= 3
+ENGINE  ?= mem
 
 .PHONY: demo bench-reference headline-sim bug chaos cluster cluster-stop cluster-wipe test test-short vet fmt fmt-check lint-core check sim sim-replay m1-results bugs bugs-results
 
@@ -38,11 +39,11 @@ check: fmt-check vet lint-core test
 
 ## sim: run seeded simulations, e.g. make sim SYSTEM=toy-pb PROFILE=mixed SEEDS=1-50
 sim:
-	$(GO) run ./cmd/quorum-sim --system $(SYSTEM) --profile $(PROFILE) --nodes $(NODES) --seeds $(SEEDS)
+	$(GO) run ./cmd/quorum-sim --system $(SYSTEM) --profile $(PROFILE) --nodes $(NODES) --engine $(ENGINE) --seeds $(SEEDS)
 
 ## sim-replay: replay one seed with a full trace, e.g. make sim-replay SEED=17
 sim-replay:
-	$(GO) run ./cmd/quorum-sim --system $(SYSTEM) --profile $(PROFILE) --nodes $(NODES) --replay $(SEED)
+	$(GO) run ./cmd/quorum-sim --system $(SYSTEM) --profile $(PROFILE) --nodes $(NODES) --engine $(ENGINE) --replay $(SEED)
 
 ## m1-results: regenerate results/m1-broken-fakes.md
 m1-results:

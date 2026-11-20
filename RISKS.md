@@ -93,3 +93,18 @@ Likelihood and impact: H high, M medium, L low.
 ## Review points
 
 Re-read this file at three moments and update it: after M2 (is the simulator what I hoped?), after M6 (is the Tier A headline honest?), and before M14 (does the README claim only what the evidence supports?).
+
+## M14 review (20 Nov 2026)
+
+Re-read against the README's claims and Limitations section.
+
+| ID | What happened | README |
+|---|---|---|
+| R-COR-1 | Every run set reports its operation, fault, snapshot, flush and leader-change counts; one A3 run under the 500-operation bar was excluded and explained (`results/m13/suites/notes.md`). | Tier 1 row says "valid of 10,000" |
+| R-COR-7 | Happened. After A6, B04 (Figure 8) is caught only by the scripted test; after A3, B14 too. | Stated in "Would the harness notice a bug?" |
+| R-COR-11 | Each of A2 to A6 passed the full suite on its own commit. The one bug an optimisation introduced (Restore under step compaction) was found by a benchmark, not the suite, because the simulator's snapshots are tiny. | In the bugs table |
+| R-ENV-4 | The rig was not chosen (Q1); every performance number is labelled a workspace smoke number and `make bench-reference` reruns them. | Status line and Performance section |
+| R-SCO-7 | Underestimated. Snapshot transfer is not just linear: it is built on the event loop as one slice and sent one chunk per round trip, 66 s for 100 MB, which makes a lagging follower unrecoverable past a few hundred MB. | Limitations, third bullet |
+| R-CLM-3 | The origin story names no company and no system. Still to confirm before going public: nothing in the repo comes from work. | |
+| R-CLM-5 | Prices re-checked on 20 Nov 2026 from price trackers, not AWS's own pages (the workspace cannot fetch them); stated in DESIGN 12.1. | Production section |
+| R-CLM-6 | Open: making the repo public is the owner's call. | |

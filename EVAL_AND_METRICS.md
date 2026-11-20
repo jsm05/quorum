@@ -275,8 +275,10 @@ At the 50% rate, from server-side timers, a breakdown of one write: queue wait, 
 
 | | p50 | p95 | p99 | max | Split votes |
 |---|---|---|---|---|---|
-| Failover time (ms) | | | | | |
-| Detect / Elect / Commit / Client (p50 each) | | | | | |
+| Failover time (ms) | 603 | 990 | 1,067 | 1,085 | 0 of 200 |
+| Detect / Elect / Commit / Client (p50 each) | 451 / 63 / 3 / 24 | | | | |
+
+Workspace smoke numbers, `results/m13/failover.json`, `results/m13/performance.md`.
 
 **If time allows:** repeat with election timeout ranges of 150 to 300 ms and 1,000 to 2,000 ms, 50 trials each, and count spurious elections in a 10-minute run with 0 to 100 ms of delay jitter. That gives the tradeoff curve between failover speed and false elections.
 
@@ -284,16 +286,18 @@ At the 50% rate, from server-side timers, a breakdown of one write: queue wait, 
 
 Engine-only unless noted. Same rig rules.
 
-| Metric | Definition | How |
-|---|---|---|
-| Bloom false positive rate | false positives / lookups of absent keys | 1,000,000 keys in, 1,000,000 absent keys probed (TEST_SPEC T8.5) |
-| Bloom benefit | data blocks read per W3 write, filters on vs off | Counter in the read path |
-| Write amplification | bytes written to SSTables and WAL / bytes of user keys and values | W1 for 10 minutes after preload |
-| Space amplification | bytes on disk / bytes of live user data | After the same run |
-| Point read latency | p50 and p99 for present and absent keys at 1,000,000 keys | Micro-benchmark |
-| Longest write stall | Longest time a write waited on flush or compaction | During W1 |
-| Recovery time | Process start to ready to serve, with 1 GB of state | Kill, restart, time it |
-| Snapshot transfer time | InstallSnapshot of 1 GB to an empty follower | Through real transport |
+| Metric | Definition | How | Result (M13, workspace) |
+|---|---|---|---|
+| Bloom false positive rate | false positives / lookups of absent keys | 1,000,000 keys in, 1,000,000 absent keys probed (TEST_SPEC T8.5) | 0.825% (M8) |
+| Bloom benefit | data blocks read per W3 write, filters on vs off | Counter in the read path | 0.037 vs 4.54 blocks per absent-key lookup (engine benchmark, 1,000,000 keys; W3 itself did not complete) |
+| Write amplification | bytes written to SSTables and WAL / bytes of user keys and values | W1 for 10 minutes after preload | 4.75 |
+| Space amplification | bytes on disk / bytes of live user data | After the same run | 1.26 |
+| Point read latency | p50 and p99 for present and absent keys at 1,000,000 keys | Micro-benchmark | present 5 / 48 µs, absent under 1 / 7 µs |
+| Longest write stall | Longest time a write waited on flush or compaction | During W1 | none observed with step compaction; longest leader loop turn 145 ms |
+| Recovery time | Process start to ready to serve, with 1 GB of state | Kill, restart, time it | 0.08 s with 102 MB (1 GB not reachable here, see below) |
+| Snapshot transfer time | InstallSnapshot of 1 GB to an empty follower | Through real transport | 66 s for about 100 MB, to a follower that missed 30,000 writes (an empty follower is outside Raft's fault model) |
+
+1 GB of state was not reachable on the workspace: past a few hundred MB a lagging follower triggers the snapshot cascade (FAILURE_LOG). Details: `results/m13/performance.md`.
 
 ## 8. Predictions (written 17 Nov 2026, before any code)
 
@@ -307,8 +311,8 @@ Rig assumed: 8 vCPU cloud VM with local NVMe. "Off by" gets filled in at M13 and
 | p99 at 50%, 3 nodes, D | 12 ms | 1 ms round trip + 2 fsyncs + queueing | 387 ms (workspace) | 32x. p50 was 3.9 ms, close to the model; the tail is commit wait not explained by fsync or loop turns (results/m13/performance.md) |
 | p99 at 50%, 5 nodes, D | 15 ms | Waits for the second-fastest of four | 766 ms (workspace) | 51x. Same tail |
 | p99.9 at 50%, 3 nodes, D | 40 ms | Garbage collection and compaction stalls | 481 ms (workspace) | 12x |
-| Failover p50 | 0.5 s | About 375 ms until the first timer fires, plus election, plus one client backoff | | |
-| Failover p99 | 1.3 s | Timer near 590 ms plus a long backoff | | |
+| Failover p50 | 0.5 s | About 375 ms until the first timer fires, plus election, plus one client backoff | 603 ms | +21%. Detect alone was 451 ms at p50 (timer 300 to 590 ms after the last heartbeat, not counted from the kill) |
+| Failover p99 | 1.3 s | Timer near 590 ms plus a long backoff | 1,067 ms | −18%. The tail is PreVote waiting for the second follower's timer (up to 718 ms), not client backoff (p99 160 ms) |
 | A1, group commit off | Peak falls to about 1,000 writes/s | One fsync per write | 748 vs 729 at A0; 1,550 vs 1,724 on the shipped config | Missed. Batching was not the limit: fsync is 0.2 to 0.4 ms here and the leader was CPU-bound. −10% on the shipped config |
 | A2, send before fsync | p50 down 20%, peak up 5% | Disk and network overlap instead of adding | p50 4.8 to 4.4 ms (−8%), peak 729 to 763 (+5%) | Peak right, p50 half the predicted gain: the fsync it overlaps is only 0.24 ms |
 | A3, LSM WAL off | Peak up 30%, p99 down 15% | One fsync per batch instead of two | Peak 729 to 869 (+19%), p99 2,040 to 2,638 ms (+29%) | Peak 11 points short; p99 wrong direction, but at A0 the tail was loop stalls (A5, A6 fixed those), so A3's p99 is noise on top of them |

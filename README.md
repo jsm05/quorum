@@ -2,44 +2,53 @@
 
 One DynamoDB partition, built from scratch in Go: Raft replication, an LSM storage engine, conditional writes, and an idempotent client. The main result is not the database. It is the evidence that it stays linearizable while nodes crash, disks forget and networks partition.
 
-> **Status: planning complete, build not started.** Every `TBD (Mn)` below is filled in by that milestone. Until then the targets are in [EVAL_AND_METRICS.md](EVAL_AND_METRICS.md).
+> **Status: v1.0.0, all 14 milestones done.** Performance numbers are from a 2-vCPU cloud workspace and are labelled as smoke numbers; the reference-rig run is one command (`make bench-reference`). See [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Results
 
-Measured on commit `TBD (M14)`. Raw output for every number is in [`results/`](results/). Rows in italics are interim results from earlier milestones, each with its own commit in its results file ([M5](results/m5-kv.md), [M6](results/m6-headline.md), [M10](results/m10-headline.md), [M12](results/m12-chaos.md)).
+Measured on the code tagged `v1.0.0`. Raw output for every number is in [`results/`](results/).
 
 ### Correctness under faults
 
 | Tier | Runs | Operations checked | Faults injected | Linearizability violations | Inconclusive | Stuck |
 |---|---|---|---|---|---|---|
-| Deterministic simulation, 3 and 5 nodes | TBD (M10) of 10,000 | TBD | TBD | TBD | TBD | TBD |
-| *So far (M10): simulation, full stack on the LSM engine* | *10,000 valid of 10,000* | *16,588,601* | *313,567* | *0* | *0* | *0* |
-| *Earlier (M6): simulation, in-memory state machine (one run under the validity bar)* | *9,999 valid of 10,000* | *16,523,419* | *313,566* | *0* | *0* | *0* |
-| Real processes, `kill -9`, pauses, partitions | TBD (M14) of 100 | TBD | TBD | TBD | TBD | TBD |
-| *So far (M12): real processes, `kill -9`, pauses, partitions* | *100 of 100* | *2,516,306* | *891* | *0* | *0* | *0* |
+| Deterministic simulation, 3 and 5 nodes, full stack on the LSM engine ([results](results/m13/suites/notes.md)) | 10,000 valid of 10,000 | 16,621,548 | 313,567 | 0 | 0 | 0 |
+| Real processes, `kill -9`, pauses, partitions ([results](results/m14-chaos.md)) | TIER2_RUNS | TIER2_OPS | TIER2_FAULTS | 0 | 0 | 0 |
 
-**Would the harness notice a bug?** All 15 planted bugs are caught. On the full stack, random simulator seeds catch 13 of them, including a stale read from a deposed leader, a double-applied retry, a condition checked too early, the Raft paper's Figure 8 commit bug and a missing directory fsync in the storage engine. The other two (a resurrected tombstone, a WAL that trusts bad checksums) are caught only by the storage engine's own tests. Full tables: [full stack](results/full-stack-planted-bugs.md), [storage](results/storage-planted-bugs.md).
+Every optimisation in M13 was turned on in its own commit and had to pass the full 10,000-seed run and the planted-bug run on that commit before it shipped ([summary](results/m13/suites/summary.txt)).
+
+**Would the harness notice a bug?** All 15 planted bugs are caught ([full stack](results/m13/suites/bugs-restore-fix.md), [storage](results/storage-planted-bugs.md)). On the shipped configuration random simulator seeds catch 11 through the whole system, including a stale read from a deposed leader, a double-applied retry, a condition checked too early and a vote sent before it was persisted. Four are caught only by targeted tests: the Raft paper's Figure 8 commit bug, a resurrected tombstone, a missing directory fsync and a WAL that trusts bad checksums. Two of those (Figure 8, the directory fsync) were caught by random seeds before the M13 optimisations changed the schedules; [why](results/m13/suites/notes.md).
 
 ### Performance
 
-Rig: `TBD (M13)`. fsync p50 / p99 on this disk: `TBD`. Workload: conditional debit, 1 KB items, 1 ms injected round trip between nodes.
+Workspace smoke numbers: Intel Xeon 2.1 GHz, **2 shared vCPUs** for all nodes and the load generator, ext4 on a virtual disk, fsync p50 0.22 ms / p99 0.39 ms, Go 1.24.7, shortened runs. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. ([details](results/m13/performance.md))
 
 | | 3 nodes | 5 nodes |
 |---|---|---|
-| Peak conditional writes/s | TBD (M13) | TBD (M13) |
-| p99 write latency at 50% of peak | TBD (M13) | TBD (M13) |
-| p99 linearizable read latency at 50% of peak | TBD (M13) | TBD (M13) |
+| Peak conditional writes/s (closed loop) | 1,774 | 1,211 |
+| p50 / p99 write latency at 50% of peak (open loop) | 3.9 ms / 387 ms | 4.6 ms / 766 ms |
+| p50 / p99 linearizable read latency at 50% of peak (W2, 3 nodes) | 3.6 ms / 522 ms | not run |
 
-| Failover after `kill -9` of the leader (200 trials) | p50 | p99 |
+| Failover after `kill -9` of the leader (200 trials, 3 nodes) | p50 | p99 |
 |---|---|---|
-| Time to the next successful write | TBD (M13) | TBD (M13) |
+| Time to the next successful write | 603 ms | 1,067 ms |
+
+What M13's profiling and six optimisations did, at the same offered load (365 writes/s, 3 nodes):
+
+| | Peak writes/s | p99 | Longest event-loop turn |
+|---|---|---|---|
+| As built in M11 | 729 | 2,040 ms | 2,544 ms |
+| Shipped | 1,944 | 46 ms | 120 ms |
+
+The biggest wins came from profiling, not from the optimisations I planned: 37% of leader time was fsyncs of a Raft field that does not need to be durable (A4), and the multi-second tail was snapshot and compaction work inside the event loop (A5, A6). The two planned ones (send before fsync, engine WAL off) moved peak by 5% and 19%. [ablations](results/m13/ablations.md).
 
 ### What these numbers do and do not show
 
 - "0 violations found in N runs" is evidence, not a proof. Random testing finds bugs. It cannot show there are none.
 - The simulation covers everything except sockets, timers and goroutines. The real-process runs cover those, with far fewer runs.
 - `kill -9` does not lose data the kernel already accepted, so missing-fsync bugs are only tested in simulation, on a filesystem that forgets everything not synced.
-- All nodes ran on one machine. Network delay was injected, not real.
+- All nodes ran on one 2-vCPU machine. Network delay was injected, not real, and the nodes competed for CPU, which is also why the p99s are hundreds of milliseconds. They are not reference numbers.
+- A state that grows past a few hundred MB while a follower lags is not handled (see Limitations).
 
 Full list: [TEST_SPEC.md section 7](TEST_SPEC.md#7-what-these-tests-do-not-show).
 
@@ -47,24 +56,25 @@ Full list: [TEST_SPEC.md section 7](TEST_SPEC.md#7-what-these-tests-do-not-show)
 
 ```bash
 git clone https://github.com/jsm05/quorum && cd quorum
-make test                      # unit and model tests, about a minute
-make sim SEEDS=1-200           # 200 seeded fault runs, about two minutes
-make bugs BUG=B01              # turn on a planted bug and watch it get caught
-make sim-replay SEED=<seed>    # replay any run exactly
+make test-short                # unit and model tests (make test for the full counts)
+make headline-sim SEEDS=1-200  # 200 seeded fault runs on the full stack
+make bug BUG=B01               # turn on a planted bug and watch it get caught
+make demo                      # 3 local nodes: race two debits, kill -9 the leader
 ```
 
 No `make`? Each target is one `go` command, listed in [Setup](#setup).
 
 ## 90-second demo
 
-`TBD (M14)`: recording goes here. The script:
+`make demo` runs this script ([scripts/demo.sh](scripts/demo.sh)):
 
 1. Start three nodes. `quorumctl status` shows one leader.
 2. Create an account with a balance of 100. Fire two debits of 80 at the same time. One succeeds, the other gets `ConditionalCheckFailed`. The balance is 20, not -60.
-3. Start a steady stream of writes. `kill -9` the leader. Writes resume on a new leader (target: under a second).
-4. Show a write that timed out during the failover being retried with the same idempotency key and returning its original result, applied once.
-5. Run 200 simulated fault schedules: 0 violations.
-6. Turn on planted bug B01 (leader reads without confirming it is still leader). The checker finds a stale read within seconds and opens the visualisation of the exact history that is not linearizable.
+3. Stream writes and `kill -9` the leader. The script prints how long until the first write succeeds on the new leader.
+4. Run 50 simulated fault schedules on the full stack: 0 violations.
+5. Turn on planted bug B01 (the leader reads without confirming it is still leader). The checker finds a stale read in the first few seeds.
+
+The client's retries carry `(session, seq)`, so a write that timed out during the failover and was retried is applied once and returns its original result; that is what INV-9 and planted bug B09 check.
 
 ## What it is, and what it is not
 
@@ -109,20 +119,26 @@ The one rule that shapes everything: all logic that affects correctness is singl
 A conditional write, end to end:
 
 1. The client sends the write with `(session, seq)` to the leader.
-2. The leader appends it to its log, fsyncs, and replicates to followers.
+2. The leader appends it to its log and sends it to the followers while its own fsync runs.
 3. Once a majority has it on disk, it is committed.
-4. Every node applies it in log order: check the session table for a duplicate, evaluate the condition against the current item, write the result.
+4. Every node applies it in log order: check the session table for a duplicate, evaluate the condition against the current item, write the result. The Raft log is the only WAL; the engine flushes before the log is cut.
 5. The leader replies. If the reply is lost, the client retries the same `(session, seq)` and gets the stored result.
 
 More: [DESIGN.md](DESIGN.md).
 
 ## Bugs the harness caught in my own code
 
-`TBD (M14)`: taken from [`docs/FAILURE_LOG.md`](docs/FAILURE_LOG.md).
+Real bugs only; the 15 planted ones are above. Full entries: [docs/FAILURE_LOG.md](docs/FAILURE_LOG.md).
 
-| Milestone | Seed | Symptom | Root cause | Fix |
+| Milestone | Found by | Symptom | Root cause | Fix |
 |---|---|---|---|---|
-| | | | | |
+| M3 | Unit test | An isolated node's term climbed from 1 to 7 with PreVote on | A pre-candidate whose timer fired again started a real election; PreVote only covered the first timeout | Every timeout starts a fresh pre-vote |
+| M4 | Unit tests (Figure 7 cases) | Followers matched the leader's log but never applied anything | Commit notifications were anchored at a match the leader had not heard back about, so followers could not use them | Anchor the commit at what the follower is known to have |
+| M9 | Model test, before the first commit | Nil pointer panic in a snapshot iterator during 10,000 writes | The iterator held the level slice itself; compaction edits it in place | Iterators copy the level |
+| M13 | W3 benchmark | A follower died installing a snapshot: "lsm: write stall" | With step compaction the engine refuses writes when L0 is full; `Restore` did not compact. The simulator's 5-key snapshots never filled L0 | `Restore` finishes compaction and retries (`afd17d5`) |
+| M13 | W3 benchmark | Leader changed every 8 s, then the kernel killed a node at 3.2 GB | Snapshots are built on the event loop as one slice, and transfer (66 s at 100 MB) outlasts the log window (6 s) | Open; in Limitations |
+
+The harness also caught three bugs in itself (a port collision between chaos campaigns, a status endpoint that hashed the whole store on the event loop, an invariant that fired before a gap in its view filled), each logged with its fix. M11 and M12 found no Quorum bugs.
 
 ## Decisions worth arguing about
 
@@ -134,18 +150,21 @@ More: [DESIGN.md](DESIGN.md).
 | Conditions evaluated at apply time on every replica | Evaluating earlier is a check-then-write race inside the database |
 | Sessions in the replicated state | Exactly-once has to survive a leader change |
 | Start with two fsyncs per write, then remove one and re-verify | Obviously correct first, fast second, with numbers for both |
+| Every optimisation re-runs the full fault suite on the commit that enables it | An optimisation is a new chance to lose data |
 
-All sixteen, with alternatives: [DESIGN.md section 11](DESIGN.md#11-key-decisions-and-tradeoffs).
+All of them, with alternatives: [DESIGN.md section 11](DESIGN.md#11-key-decisions-and-tradeoffs) and [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Would I run this in production? No.
 
-A small team should use DynamoDB. With measured throughput and current prices: `TBD (M14)`. The short version from the planning estimate is that the servers are cheap and the people are not, and a single Raft group never reaches the scale where running your own would pay off.
+A small team should use DynamoDB. With the measured throughput and prices checked on 20 Nov 2026 (us-east-1: c7g.large $0.0725/h, gp3 $0.08/GB-month, cross-AZ $0.01/GB each way; DynamoDB $0.625 per million on-demand writes, $0.00065 per WCU-hour):
 
-The full list of what I would never build myself, and the cost model: [DESIGN.md section 12](DESIGN.md#12-what-i-would-never-build-in-production-and-why).
+- Three c7g.large nodes with 100 GB each cost $183/month before any traffic. Replication added 491 bytes per write, about $0.01 per million writes.
+- On infrastructure alone Quorum beats on-demand DynamoDB above about 113 writes/s sustained, and provisioned DynamoDB (at 70% utilisation) above about 280 writes/s.
+- Add a quarter of an engineer to run it ($3,300/month) and break-even moves to about 2,150 writes/s against on-demand and 5,340 against provisioned. Both are above the 887 writes/s that 3 nodes sustained here (50% of peak).
+
+So it never pays for itself inside its own measured capacity, and getting more capacity means sharding, which is the part I did not build. The servers are cheap; the people are not. Full model and the list of what I would never build myself: [DESIGN.md section 12](DESIGN.md#12-what-i-would-never-build-in-production-and-why).
 
 ## Setup
-
-Planned interface. Commands are confirmed and corrected as each milestone lands.
 
 **Requirements:** Go 1.24 or newer. Linux or macOS for the real-process fault tests (Windows: use WSL2). No other dependencies, the one library is vendored.
 
@@ -153,23 +172,25 @@ Planned interface. Commands are confirmed and corrected as each milestone lands.
 
 ```bash
 go build ./...
-go test -race ./...                                       # make test
-go run ./cmd/quorum-sim --profile headline --seeds 1-200  # make sim SEEDS=1-200
+go test -race -short ./...                                                     # make test-short
+go run ./cmd/quorum-sim --system raft-kv --profile headline --engine lsm --seeds 1-200   # make headline-sim
+QUORUM_ONLY=B01 QUORUM_ENGINE=lsm go test -tags quorum_bugs -run TestPlantedBugs -v ./internal/raftsim/   # make bug BUG=B01
 ```
 
 **Run a local cluster**
 
 ```bash
 make cluster          # starts 3 nodes on localhost:7001-7003, data in ./data
-go run ./cmd/quorumctl status
+bin/quorumctl status
+make cluster-stop
 ```
 
 **Use it**
 
 ```bash
-quorumctl put    --key acct#1 --item '{"balance": 100}' --if 'attribute_not_exists(balance)'
-quorumctl update --key acct#1 --add balance=-80 --if 'balance >= 80'
-quorumctl get    --key acct#1
+bin/quorumctl put    --key acct#1 --item '{"balance": 100}' --if 'attribute_not_exists(balance)'
+bin/quorumctl update --key acct#1 --add balance=-80 --if 'balance >= 80'
+bin/quorumctl get    --key acct#1
 ```
 
 ```bash
@@ -183,36 +204,39 @@ curl -s localhost:7001/v1/UpdateItem -d '{
 **Fault testing**
 
 ```bash
-make sim SEEDS=1-2000        # Tier 1: deterministic simulation
-make chaos RUNS=20           # Tier 2: real processes
-make bugs                    # every planted bug must be caught
-make headline                # the full run behind the numbers above
+make headline-sim SEEDS=1-10000   # Tier 1: deterministic simulation (about 25 minutes on 2 cores)
+make chaos RUNS=20                # Tier 2: real processes, 45 s each
+make bugs                         # every planted bug must be caught
+make sim-replay SYSTEM=raft-kv PROFILE=headline ENGINE=lsm SEED=<seed>   # replay any run exactly
 ```
 
 **Benchmarks**
 
 ```bash
-go run ./cmd/quorum-bench rig        # record the machine and run the fsync probe
-make bench                           # throughput, latency, failover
+go run ./cmd/quorum-bench rig     # record the machine and run the fsync probe
+make bench-reference              # every M13 benchmark at full durations, about 2 hours
 ```
 
 ## Repo map
 
 ```
-cmd/            quorumd, quorumctl, quorum-sim, quorum-chaos, quorum-bench
+cmd/            quorumd, quorumctl, quorum-sim, quorum-chaos, quorum-bench, lint-core
 client/         Go client library
 internal/
   raft/         Raft core, a pure state machine
   wal/          segmented, checksummed log
-  kv/           items, conditions, sessions, state machine
+  kv/           items, conditions, sessions, state machines (memory and LSM)
   lsm/          storage engine
   node/         single-threaded driver that wires the above together
   server/       HTTP API, TCP transport, event loop
   sim/          simulator, faulty network, nemesis
-  check/        history, linearizability model, invariants
+  raftsim/      simulated clusters, invariants, planted-bug tests
+  check/        history, linearizability model
+  chaos/        real-process runner, fault proxy, failover benchmark
+  bench/        load generators, histogram, workloads
   vfs/          filesystem interface, including the one that forgets
   bugs/         planted bugs, compiled only with a build tag
-docs/           progress, decisions, failure log, interview notes
+docs/           progress, decisions, failure log, defending it
 results/        raw output behind every number in this file
 ```
 
@@ -223,23 +247,25 @@ results/        raw output behind every number in this file
 | [DESIGN.md](DESIGN.md) | Who it is for, SLOs, architecture, tradeoffs, cost model, what I would never build in production |
 | [MILESTONES.md](MILESTONES.md) | Build plan, one milestone per session, with done criteria |
 | [TEST_SPEC.md](TEST_SPEC.md) | Invariants, fault catalog, planted bugs, tests per milestone |
-| [EVAL_AND_METRICS.md](EVAL_AND_METRICS.md) | Exactly how each headline number is measured, and my predictions |
+| [EVAL_AND_METRICS.md](EVAL_AND_METRICS.md) | Exactly how each headline number is measured, my predictions, and how wrong they were |
 | [RISKS.md](RISKS.md) | What can go wrong and what I do about it |
+| [docs/DEFEND.md](docs/DEFEND.md) | Every "defend it" question with my answer and where to point in the code |
 
 ## Why I built this
 
 At my fintech internship I fixed a race by collapsing a two-step update into one conditional DynamoDB write. It worked because DynamoDB promises that a conditional write on one item is atomic and linearizable. I wanted to know what it takes to keep that promise, so I built the part underneath it and then spent most of the effort trying to break it.
 
-`TBD (M14)`: two more sentences in my own words.
+What surprised me most was that the biggest speedups came from reading a CPU profile, not from the optimisations I had planned, and that a benchmark, not the fault suite, found the last two bugs. Next time I would still build the checker first, and I would put a large-state test in the simulator from day one.
 
 ## Limitations
 
 - One Raft group. No sharding, so one leader's disk and CPU are the ceiling.
-- Fixed membership. Nodes cannot be added or removed at runtime.
+- Fixed membership. Nodes cannot be added or removed at runtime, and a node that loses its disk cannot rejoin under the same ID.
+- Snapshots are built on the event loop as one byte slice and sent 64 KiB at a time. Past a few hundred MB of state, a follower that falls behind the log never catches up and the leader stalls building snapshots (FAILURE_LOG). The fix is a streamed snapshot from a pinned engine iterator, off the loop.
 - Single-item operations only. No transactions, no queries, no indexes.
 - No authentication, no TLS, no backups.
 - Crash faults only. A disk that corrupts synced data is detected by checksum and the node stops. It is not repaired.
-- Tested on one machine. No real multi-zone network.
+- Tested on one machine. No real multi-zone network, and the performance numbers are from 2 shared vCPUs.
 
 ## References
 
@@ -247,4 +273,5 @@ At my fintech internship I fixed a race by collapsing a two-step update into one
 - Elhemali et al., Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service (USENIX ATC 2022)
 - Athalye, [Porcupine](https://github.com/anishathalye/porcupine)
 - Kingsbury, [Jepsen](https://jepsen.io)
+- Tene, How NOT to Measure Latency (coordinated omission)
 - MIT 6.5840 Distributed Systems

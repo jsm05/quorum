@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Author | Jashan Singh Mehta |
-| Status | Plan agreed, build not started |
-| Last updated | 17 Nov 2026 |
+| Status | Built (v1.0.0). Section 14 lists where the build differs from this plan |
+| Last updated | 20 Nov 2026 |
 | Related | [MILESTONES.md](MILESTONES.md), [TEST_SPEC.md](TEST_SPEC.md), [EVAL_AND_METRICS.md](EVAL_AND_METRICS.md), [RISKS.md](RISKS.md) |
 
 This is written like an internal design doc: the product case first, then the system. It is a learning project, and section 12 says plainly which parts I would never run in production.
@@ -388,6 +388,11 @@ Step 5 is what makes the ambiguity SLO measurable. Idempotent retries turn most 
 | Trailing entries kept | 1,000 | Lets a slightly slow follower catch up without a snapshot. |
 | Proposal queue | 4,096 | |
 | Client attempt timeout / deadline | 1 s / 10 s | |
+| Leader sends AppendEntries before its own fsync (A2) | on | M13; DECISIONS |
+| Engine WAL (A3) | off: the Raft log is the only WAL, checkpoints flush the memtable | M13 |
+| Persist a hard state that only moved Commit (A4) | no | M13: Commit is volatile in Raft |
+| Compaction (A5) | 64 KiB steps between loop turns; whole compaction only on an L0 stall | M13 |
+| Snapshot data (A6) | built when a follower needs it, not when the log is cut | M13 |
 
 ## 9. Data flow
 
@@ -502,53 +507,52 @@ The honest answer to "should a fintech team build this?" is no. In rough order o
 
 ### 12.1 Cost model
 
-A parametric model. The worked example is for us-east-1. The DynamoDB prices were checked in Nov 2026. The instance, volume and transfer prices are from memory and still need checking, and the throughput is a target I have not measured yet. All of it gets replaced with verified prices and measured throughput at M14 (EVAL 9).
+Recomputed at M14 (EVAL 9) with measured inputs. Prices for us-east-1 checked on 20 Nov 2026 from public price trackers that mirror AWS's pages (c7g.large on demand $0.0725/h; gp3 $0.08/GB-month; cross-AZ transfer $0.01/GB in each direction; DynamoDB Standard on demand $0.625 per million write request units, provisioned $0.00065 per WCU-hour). Throughput is the M13 workspace measurement (2 shared vCPUs for all three nodes), so it understates what three real c7g.large instances would sustain.
 
 **Quorum, 3 nodes across 3 AZs.**
 
 ```
-fixed_per_month   = nodes x (instance_hourly x 730 + volume_gb x gb_month_price)
-transfer_per_write = (item_bytes + overhead) x (nodes - 1) x cross_az_price_per_byte
-cost_per_month(W) = fixed_per_month + W x transfer_per_write
+fixed_per_month    = nodes x (instance_hourly x 730 + volume_gb x gb_month_price)
+transfer_per_write = bytes_sent_to_peers_per_write x cross_az_price_per_byte
+cost_per_month(W)  = fixed_per_month + W x transfer_per_write
 ```
 
-| Input | Example value |
-|---|---|
-| Instance | c7g.large at $0.0725/h |
-| Volume | 100 GB gp3 at $0.08/GB-month |
-| Cross-AZ transfer | $0.01/GB in each direction ($0.02/GB total) |
-| Item size plus overhead | 1 KB + 0.2 KB |
+| Input | Value | Source |
+|---|---|---|
+| Instance | c7g.large at $0.0725/h | price check, 20 Nov 2026 |
+| Volume | 100 GB gp3 at $0.08/GB-month | same |
+| Cross-AZ transfer | $0.02/GB (charged on both sides) | same |
+| Bytes sent to peers per write | 491 (both followers together, W1) | `results/m13/final.jsonl`, W1-3D-followers `replication` |
+| Sustainable rate | 887 writes/s (3 nodes), 605 (5 nodes): 50% of peak | `results/m13/performance.md` |
 
-Fixed: `3 x (0.0725 x 730 + 8) = $182.80/month`. Transfer: `1.2 KB x 2 followers x $0.02/GB = $0.048 per million writes`.
+Fixed: `3 x (0.0725 x 730 + 0.08 x 100) = $182.78/month` (5 nodes: $304.63). Transfer: `491 B x $0.02/GB = $0.0098 per million writes` (5 nodes: about $0.0196). A W1 write replicates the update, not the 1 KB item, which is why this is a quarter of the planning estimate (1.2 KB per follower).
 
 **DynamoDB, same region.**
 
 | Mode | Price per million 1 KB writes |
 |---|---|
-| On-demand | $0.625 |
+| On demand | $0.625 |
 | Provisioned at 100% utilisation | $0.181 (`$0.00065 per WCU-hour / 3,600 writes`) |
 | Provisioned at a realistic 70% utilisation | $0.258 |
 
-**At a steady 1,000 writes/s (2,628 million writes/month).**
+**Cost per million writes.**
 
-| | Monthly cost |
-|---|---|
-| Quorum infrastructure | $182.80 + $126.14 = **$309** |
-| DynamoDB on-demand | **$1,643** |
-| DynamoDB provisioned at 70% | **$678** |
+| Sustained rate | Quorum, 3 nodes | Quorum, 5 nodes | DynamoDB on demand | DynamoDB provisioned at 70% |
+|---|---|---|---|---|
+| 100 writes/s | $0.705 | $1.179 | $0.625 | $0.258 |
+| 1,000 writes/s | $0.079 (above measured capacity) | $0.136 (above measured capacity) | $0.625 | $0.258 |
+| 5,000 writes/s | not reachable by one Raft group as measured | not reachable | $0.625 | $0.258 |
 
-So on infrastructure alone Quorum looks 2 to 5 times cheaper. That is the trap.
-
-**Break-even, infrastructure only.** Against on-demand: `182.80 / (0.625 - 0.048) = 317 million writes/month`, about **120 writes/s sustained**. Below that DynamoDB is cheaper even before people.
+**Break-even, infrastructure only.** 3 nodes against on demand: `182.78 / (0.625 - 0.0098) = 297 million writes/month`, about **113 writes/s**; against provisioned at 70%: about **280 writes/s**. 5 nodes: 191 and 486 writes/s.
 
 **Break-even with people.** Add a quarter of one engineer for on-call, upgrades and capacity work, about $3,300/month fully loaded:
 
-| Against | Break-even | Sustained rate |
+| Against | 3 nodes | 5 nodes |
 |---|---|---|
-| On-demand | `3,483 / 0.577 = 6,036 M writes/month` | about 2,300 writes/s |
-| Provisioned at 70% | `3,483 / 0.210 = 16,586 M writes/month` | about 6,300 writes/s |
+| On demand | 5,661 M writes/month, about **2,150 writes/s** | about 2,270 writes/s |
+| Provisioned at 70% | 14,037 M writes/month, about **5,340 writes/s** | about 5,760 writes/s |
 
-A single Raft group targeting 10,000 writes/s at peak can safely sustain about 5,000 (50% headroom). So against provisioned DynamoDB, **Quorum never breaks even inside the capacity of the design**. Reaching the scale where it would pay off needs sharding, which is the part I did not build, and a quarter of an engineer is a generous underestimate for running a database.
+Both are above what one group sustained here (887 writes/s at 3 nodes, 605 at 5). Even if a real rig sustains several times the workspace number, the provisioned break-even is past the single-group design's reach. **Quorum never breaks even against provisioned DynamoDB inside the capacity of the design**, and a quarter of an engineer is a generous underestimate for running a database. The planning conclusion stands; the measured inputs made the infrastructure even cheaper and the capacity much lower.
 
 **What strong consistency itself costs** (independent of who runs it):
 
@@ -561,12 +565,27 @@ A single Raft group targeting 10,000 writes/s at peak can safely sustain about 5
 
 | # | Question | Decide by |
 |---|---|---|
-| Q1 | Reference rig for the performance numbers: a rented 8 vCPU cloud VM with local NVMe for an hour, or my own machine? | M13 |
+| Q1 | Reference rig for the performance numbers: a rented 8 vCPU cloud VM with local NVMe for an hour, or my own machine? | Still open after M13: the numbers are labelled workspace smoke numbers and `make bench-reference` reruns everything; the choice of machine is the owner's |
 | Q2 | Is 60 virtual seconds per simulated run the right length, or do shorter runs with more seeds find more per CPU-second? | M5, measured |
-| Q3 | Keep the string condition parser if M11 runs long? | M11 |
-| Q4 | Run a 3-VM, 3-AZ benchmark as a stretch, to replace injected delay with real network latency? | M13 |
+| Q3 | Keep the string condition parser if M11 runs long? | Closed at M11: kept |
+| Q4 | Run a 3-VM, 3-AZ benchmark as a stretch, to replace injected delay with real network latency? | Not done; stretch goal S4 |
 
-## 14. References
+## 14. Where the build differs from this document
+
+Each row has its reasoning in [docs/DECISIONS.md](docs/DECISIONS.md) under the milestone named.
+
+| Section | Planned | Built | Milestone |
+|---|---|---|---|
+| 8.2 | A `SnapshotMarker` WAL record | No marker; the snapshot (later the engine) is made durable first, then the WAL is rewritten | M6 |
+| 8.4 | Immutable memtable and background flush | Flush inside the write; compaction became resumable steps at M13 (A5) | M8, M13 |
+| 8.4 | Snapshots streamed in chunks from the engine | Built in memory as one byte slice (from a pinned iterator) and sent in 64 KiB chunks, one at a time. This is the cause of the open snapshot cascade in FAILURE_LOG | M10, M13 |
+| 8.5 | Two fsyncs per write, then A2 and A3 | A2 and A3 shipped, plus A4 to A6 found by profiling; each re-verified by the full fault suite | M13 |
+| 8.7 | Configuration as listed originally | Five M13 defaults added to the table | M13 |
+| 11 | ReadIndex for reads | As planned; W2 shows reads cost about the same as writes | M13 |
+| 12.1 | Assumed throughput and 1.2 KB per follower per write | Measured 887 writes/s sustainable (workspace) and 491 bytes per write to both followers | M14 |
+| 13 | Q1 decided at M13 | Left open, with workspace numbers labelled | M13 |
+
+## 15. References
 
 - Ongaro and Ousterhout, "In Search of an Understandable Consensus Algorithm", USENIX ATC 2014. https://raft.github.io/raft.pdf
 - Ongaro, "Consensus: Bridging Theory and Practice", PhD thesis, Stanford, 2014. Sections 6.3 (exactly-once), 6.4 (read-only queries), 9.6 (PreVote), 10.2 (performance).
