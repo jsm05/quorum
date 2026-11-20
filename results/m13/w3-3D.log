@@ -1,0 +1,39 @@
+# W3 3D, workspace, quorumd at f90e83a+bench; suite killed after the cluster lost a node to the OOM killer (see FAILURE_LOG, snapshot cascade)
+== W3 3D
+06:18:27 preloading 100000 items of 1024 bytes
+06:19:11 preloaded in 44s
+06:19:33 closed   32 sessions:     1779 ops/s, errors 0.000%, p50 14.53 ms, p99 105.98 ms
+06:19:53 closed   32 sessions:     1688 ops/s, errors 0.000%, p50 15.04 ms, p99 114.18 ms
+06:20:13 closed   32 sessions:     1625 ops/s, errors 0.000%, p50 15.04 ms, p99 114.18 ms
+06:20:33 closed  128 sessions:     1783 ops/s, errors 0.000%, p50 49.41 ms, p99 415.74 ms
+06:20:53 closed  128 sessions:     1742 ops/s, errors 0.000%, p50 55.04 ms, p99 423.94 ms
+06:21:13 closed  128 sessions:      696 ops/s, errors 0.067%, p50 62.72 ms, p99 8978.43 ms
+06:21:34 closed  512 sessions:       23 ops/s, errors 0.000%, p50 6127.62 ms, p99 6258.69 ms
+06:21:55 closed  512 sessions:       72 ops/s, errors 0.000%, p50 148.48 ms, p99 8290.30 ms
+06:22:24 closed  512 sessions:      283 ops/s, errors 0.000%, p50 168.96 ms, p99 7634.94 ms
+06:22:24 peak: 1742 ops/s at 128 sessions
+
+# leader changes (node logs)
+time=2026-11-20T06:18:27.202+05:30 level=INFO msg=role node=3 role=Leader term=1 leader=3
+time=2026-11-20T06:20:55.009+05:30 level=INFO msg=role node=1 role=Leader term=2 leader=1
+time=2026-11-20T06:21:03.907+05:30 level=INFO msg=role node=2 role=Leader term=3 leader=2
+time=2026-11-20T06:21:09.317+05:30 level=INFO msg=role node=1 role=Leader term=4 leader=1
+time=2026-11-20T06:21:18.321+05:30 level=INFO msg=role node=2 role=Leader term=5 leader=2
+time=2026-11-20T06:21:25.770+05:30 level=INFO msg=role node=1 role=Leader term=6 leader=1
+time=2026-11-20T06:21:37.116+05:30 level=INFO msg=role node=2 role=Leader term=7 leader=2
+time=2026-11-20T06:21:46.331+05:30 level=INFO msg=role node=1 role=Leader term=8 leader=1
+time=2026-11-20T06:21:56.533+05:30 level=INFO msg=role node=2 role=Leader term=9 leader=2
+time=2026-11-20T06:22:04.748+05:30 level=INFO msg=role node=1 role=Leader term=10 leader=1
+time=2026-11-20T06:22:14.575+05:30 level=INFO msg=role node=2 role=Leader term=11 leader=2
+time=2026-11-20T06:22:24.434+05:30 level=INFO msg=role node=1 role=Leader term=12 leader=1
+time=2026-11-20T06:22:37.245+05:30 level=INFO msg=role node=2 role=Leader term=13 leader=2
+time=2026-11-20T06:22:49.457+05:30 level=INFO msg=role node=1 role=Leader term=14 leader=1
+time=2026-11-20T06:23:00.657+05:30 level=INFO msg=role node=2 role=Leader term=15 leader=2
+time=2026-11-20T06:23:10.658+05:30 level=INFO msg=role node=1 role=Leader term=16 leader=1
+time=2026-11-20T06:23:23.076+05:30 level=INFO msg=role node=2 role=Leader term=17 leader=2
+time=2026-11-20T06:23:34.754+05:30 level=INFO msg=role node=1 role=Leader term=18 leader=1
+time=2026-11-20T06:23:42.390+05:30 level=INFO msg=role node=2 role=Leader term=19 leader=2
+time=2026-11-20T06:30:09.901+05:30 level=INFO msg=role node=2 role=Leader term=20 leader=2
+
+# kernel
+[ 2081.290891] Memory cgroup out of memory: Killed process 1317 (quorumd-final) total-vm:5070876kB, anon-rss:3183404kB, file-rss:1736kB, shmem-rss:0kB, UID:0 pgtables:6416kB oom_score_adj:0

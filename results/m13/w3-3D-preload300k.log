@@ -1,0 +1,64 @@
+# First W3 attempt (preload 300,000), killed; node logs tail
+## /tmp/w3crash/node1.log
+time=2026-11-20T05:04:24.680+05:30 level=INFO msg=role node=1 role=Follower term=35 leader=3
+time=2026-11-20T05:04:34.015+05:30 level=INFO msg=role node=1 role=Follower term=36 leader=-1
+time=2026-11-20T05:04:34.602+05:30 level=INFO msg=role node=1 role=PreCandidate term=36 leader=-1
+time=2026-11-20T05:04:39.240+05:30 level=INFO msg=role node=1 role=Follower term=36 leader=2
+time=2026-11-20T05:04:48.643+05:30 level=INFO msg=role node=1 role=PreCandidate term=36 leader=-1
+time=2026-11-20T05:04:48.677+05:30 level=INFO msg=role node=1 role=Follower term=37 leader=-1
+time=2026-11-20T05:04:49.174+05:30 level=INFO msg=role node=1 role=PreCandidate term=37 leader=-1
+time=2026-11-20T05:04:52.592+05:30 level=INFO msg=role node=1 role=Follower term=37 leader=3
+time=2026-11-20T05:05:02.995+05:30 level=INFO msg=role node=1 role=PreCandidate term=37 leader=-1
+time=2026-11-20T05:05:02.998+05:30 level=INFO msg=role node=1 role=Follower term=38 leader=-1
+time=2026-11-20T05:05:03.385+05:30 level=INFO msg=role node=1 role=PreCandidate term=38 leader=-1
+time=2026-11-20T05:05:08.757+05:30 level=INFO msg=role node=1 role=Follower term=38 leader=2
+time=2026-11-20T05:05:14.494+05:30 level=INFO msg=role node=1 role=PreCandidate term=38 leader=-1
+time=2026-11-20T05:05:14.499+05:30 level=INFO msg=role node=1 role=Follower term=39 leader=-1
+time=2026-11-20T05:05:15.003+05:30 level=INFO msg=role node=1 role=PreCandidate term=39 leader=-1
+time=2026-11-20T05:05:20.044+05:30 level=INFO msg=role node=1 role=Follower term=39 leader=3
+time=2026-11-20T05:06:11.266+05:30 level=INFO msg=role node=1 role=Follower term=40 leader=-1
+time=2026-11-20T05:10:39.375+05:30 level=INFO msg="fatal: install snapshot 360035: lsm: write stall: too many L0 tables, run MaintenanceStep" node=1
+time=2026-11-20T05:25:47.775+05:30 level=INFO msg="shutting down"
+time=2026-11-20T05:25:47.784+05:30 level=INFO msg=stopped node=1
+## /tmp/w3crash/node2.log
+time=2026-11-20T05:03:47.491+05:30 level=INFO msg=role node=2 role=Follower term=31 leader=3
+time=2026-11-20T05:03:48.090+05:30 level=INFO msg=role node=2 role=PreCandidate term=31 leader=-1
+time=2026-11-20T05:03:48.092+05:30 level=INFO msg=role node=2 role=Candidate term=32 leader=-1
+time=2026-11-20T05:03:48.096+05:30 level=INFO msg=role node=2 role=Leader term=32 leader=2
+time=2026-11-20T05:03:48.386+05:30 level=INFO msg="leader committed its first entry" node=2 term=32 index=290066
+time=2026-11-20T05:03:59.822+05:30 level=INFO msg=role node=2 role=Follower term=33 leader=3
+time=2026-11-20T05:04:09.418+05:30 level=INFO msg=role node=2 role=PreCandidate term=33 leader=-1
+time=2026-11-20T05:04:09.421+05:30 level=INFO msg=role node=2 role=Candidate term=34 leader=-1
+time=2026-11-20T05:04:09.425+05:30 level=INFO msg=role node=2 role=Leader term=34 leader=2
+time=2026-11-20T05:04:13.163+05:30 level=INFO msg="leader committed its first entry" node=2 term=34 index=310034
+time=2026-11-20T05:04:25.262+05:30 level=INFO msg=role node=2 role=Follower term=35 leader=3
+time=2026-11-20T05:04:34.010+05:30 level=INFO msg=role node=2 role=PreCandidate term=35 leader=-1
+time=2026-11-20T05:04:34.013+05:30 level=INFO msg=role node=2 role=Candidate term=36 leader=-1
+time=2026-11-20T05:04:34.016+05:30 level=INFO msg=role node=2 role=Leader term=36 leader=2
+time=2026-11-20T05:04:39.239+05:30 level=INFO msg="leader committed its first entry" node=2 term=36 index=330033
+time=2026-11-20T05:04:54.586+05:30 level=INFO msg=role node=2 role=Follower term=37 leader=3
+time=2026-11-20T05:05:02.994+05:30 level=INFO msg=role node=2 role=PreCandidate term=37 leader=-1
+time=2026-11-20T05:05:02.996+05:30 level=INFO msg=role node=2 role=Candidate term=38 leader=-1
+time=2026-11-20T05:05:02.999+05:30 level=INFO msg=role node=2 role=Leader term=38 leader=2
+time=2026-11-20T05:05:08.762+05:30 level=INFO msg="leader committed its first entry" node=2 term=38 index=350033
+## /tmp/w3crash/node3.log
+time=2026-11-20T05:04:20.530+05:30 level=INFO msg=role node=3 role=Candidate term=35 leader=-1
+time=2026-11-20T05:04:20.534+05:30 level=INFO msg=role node=3 role=Leader term=35 leader=3
+time=2026-11-20T05:04:25.265+05:30 level=INFO msg="leader committed its first entry" node=3 term=35 index=320036
+time=2026-11-20T05:04:38.907+05:30 level=INFO msg=role node=3 role=Follower term=36 leader=2
+time=2026-11-20T05:04:48.673+05:30 level=INFO msg=role node=3 role=PreCandidate term=36 leader=-1
+time=2026-11-20T05:04:48.676+05:30 level=INFO msg=role node=3 role=Candidate term=37 leader=-1
+time=2026-11-20T05:04:48.679+05:30 level=INFO msg=role node=3 role=Leader term=37 leader=3
+time=2026-11-20T05:04:54.589+05:30 level=INFO msg="leader committed its first entry" node=3 term=37 index=340033
+time=2026-11-20T05:05:08.445+05:30 level=INFO msg=role node=3 role=Follower term=38 leader=2
+time=2026-11-20T05:05:14.495+05:30 level=INFO msg=role node=3 role=PreCandidate term=38 leader=-1
+time=2026-11-20T05:05:14.498+05:30 level=INFO msg=role node=3 role=Candidate term=39 leader=-1
+time=2026-11-20T05:05:14.501+05:30 level=INFO msg=role node=3 role=Leader term=39 leader=3
+time=2026-11-20T05:06:10.467+05:30 level=INFO msg=role node=3 role=Follower term=39 leader=-1
+time=2026-11-20T05:06:10.811+05:30 level=INFO msg=role node=3 role=PreCandidate term=39 leader=-1
+time=2026-11-20T05:06:11.264+05:30 level=INFO msg=role node=3 role=Candidate term=40 leader=-1
+time=2026-11-20T05:06:11.267+05:30 level=INFO msg=role node=3 role=Leader term=40 leader=3
+time=2026-11-20T05:10:37.074+05:30 level=INFO msg=role node=3 role=Follower term=40 leader=-1
+time=2026-11-20T05:10:37.613+05:30 level=INFO msg=role node=3 role=PreCandidate term=40 leader=-1
+time=2026-11-20T05:25:47.775+05:30 level=INFO msg="shutting down"
+time=2026-11-20T05:25:47.791+05:30 level=INFO msg=stopped node=3

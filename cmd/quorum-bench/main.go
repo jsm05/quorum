@@ -377,7 +377,7 @@ type Recovery struct {
 	Flags           string    `json:"flags"`
 	DataBytes       int64     `json:"data_bytes_per_node"`
 	RestartSeconds  float64   `json:"restart_seconds"`  // kill -9 a follower, start, caught up
-	SnapshotSeconds float64   `json:"snapshot_seconds"` // empty follower, start, caught up through InstallSnapshot
+	SnapshotSeconds float64   `json:"snapshot_seconds"` // follower down for 30,000 writes, start, caught up through InstallSnapshot
 	SnapIndex       uint64    `json:"snap_index_installed"`
 }
 
@@ -455,8 +455,13 @@ func recovery(args []string, stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "restart of follower %d with %d MB: ready in %.2f s\n", f+1, r.DataBytes>>20, r.RestartSeconds)
+	// Snapshot transfer: the follower stays down while the cluster takes
+	// 30,000 more writes (three times the log threshold), so the leader has
+	// cut its log past the follower and must send the state. (Wiping the
+	// follower's disk instead would be outside Raft's fault model: the leader
+	// never lowers what it knows a follower holds.)
 	c.Kill(f)
-	if err := os.RemoveAll(c.DataDir(f)); err != nil {
+	if err := bench.Preload(ctx, cl, 30000, 64); err != nil {
 		return err
 	}
 	if err := c.Start(f); err != nil {
@@ -465,7 +470,7 @@ func recovery(args []string, stdout io.Writer) error {
 	if r.SnapshotSeconds, r.SnapIndex, err = caughtUp(); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "empty follower %d caught up through InstallSnapshot (index %d) in %.2f s\n", f+1, r.SnapIndex, r.SnapshotSeconds)
+	fmt.Fprintf(stdout, "follower %d, down for 30,000 writes, caught up through InstallSnapshot (index %d) in %.2f s\n", f+1, r.SnapIndex, r.SnapshotSeconds)
 	return writeResult(*out, stdout, r)
 }
 
