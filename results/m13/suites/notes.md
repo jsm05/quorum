@@ -22,3 +22,37 @@ the next lowest A3 run has 688.
 
 The crash-point-on-a-down-node behaviour is a useful fault (crash during
 recovery) and stays.
+
+## restore-fix: the Restore write-stall fix
+
+`afd17d5` fixes a bug the W3 benchmark found (FAILURE_LOG): `Restore` failed
+with a write stall under step compaction. The headline ran on `afd17d5`; the
+environment restarted during the planted-bug step, so that step was rerun on
+`f90e83a`, which changes only the benchmark and docs (`git diff afd17d5
+f90e83a -- internal cmd/quorumd` touches no system code). The headline is
+byte-for-byte the same operation count as A6 (16,621,548): the simulator's
+snapshots hold 5 keys and never stall, which is also why it missed the bug.
+
+## Planted bugs caught by random seeds, commit by commit
+
+All 15 are caught on every commit (random seeds or the named scripted test).
+How many random seeds catch through the whole system changed:
+
+| Commit | Random seeds catch | Scripted only |
+|---|---|---|
+| M10 (`full-stack-planted-bugs.md`) | 13 | B13, B15 |
+| A4, A2 | 13 | B13, B15 |
+| A3 (engine WAL off), A5 | 12 | B13, B14, B15 |
+| A6 (lazy snapshots), restore-fix | 11 | B04, B13, B14, B15 |
+
+- **B14** (no directory fsync after renaming CURRENT) stops being visible
+  through the system once the engine's WAL is off. Losing the CURRENT rename
+  takes the engine back to its previous manifest, and the node replays the rest
+  from the Raft log, which is now the only WAL. So the bug no longer loses
+  acknowledged data in this configuration; it still breaks the engine on its
+  own, which `lsm.TestCrashDuringOpen` shows.
+- **B04** (Figure 8) was caught at seed 1,644 before A6 and is not caught in the
+  3,000-seed budget after it. A6 changes when snapshot work happens, so the
+  random schedules change, and the Figure 8 interleaving is rare to begin with.
+  `raft.TestFigure8` still fails with it on. This is a real loss of random
+  coverage, not a design property.
