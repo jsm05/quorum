@@ -13,7 +13,7 @@ Measured on the code tagged `v1.0.0`. Raw output for every number is in [`result
 | Tier | Runs | Operations checked | Faults injected | Linearizability violations | Inconclusive | Stuck |
 |---|---|---|---|---|---|---|
 | Deterministic simulation, 3 and 5 nodes, full stack on the LSM engine ([results](results/m13/suites/notes.md)) | 10,000 valid of 10,000 | 16,621,548 | 313,567 | 0 | 0 | 0 |
-| Real processes, `kill -9`, pauses, partitions ([results](results/m14-chaos.md)) | TIER2_RUNS | TIER2_OPS | TIER2_FAULTS | 0 | 0 | 0 |
+| Real processes, `kill -9`, pauses, partitions ([results](results/m14-chaos.md)) | 100 of 100 | 4,302,581 | 894 | 0 | 0 | 0 |
 
 Every optimisation in M13 was turned on in its own commit and had to pass the full 10,000-seed run and the planted-bug run on that commit before it shipped ([summary](results/m13/suites/summary.txt)).
 

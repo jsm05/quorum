@@ -18,51 +18,60 @@ Updated at the end of every build session. The next session starts by reading th
 | M10 | LSM as the Raft state machine | done | 2026-11-18 | full-stack headline 10,000/10,000 Ok, see `results/m10-headline.md`; 13 of 15 planted bugs caught by full-stack seeds |
 | M11 | Real cluster | done | 2026-11-19 | 10,000 ops across a leader kill: Porcupine Ok, see `results/m11-cluster.md` |
 | M12 | Process-level chaos | done | 2026-11-19 | 100 of 100 runs Ok, B01/B03/B09 caught by run 2, see `results/m12-chaos.md` |
-| M13 | Benchmarks and three optimisations | next | | |
-| M14 | Results, write-up, demo | not started | | |
+| M13 | Benchmarks and three optimisations | done | 2026-11-20 | six optimisations, each with a green 10,000-seed and 15-bug suite; peak 729 to 1,944 writes/s, p99 2,040 to 46 ms at 365/s (workspace); see `results/m13/` |
+| M14 | Results, write-up, demo | done | 2026-11-20 | v1.0.0; Tier 2 100 of 100 Ok (4,302,581 operations, 894 faults), see `results/m14-chaos.md` |
 
-## Current state (end of session 5, 2026-11-19: M11 and M12)
+## Current state (end of session 6, 2026-11-20: M13 and M14)
 
-Sessions 1 to 4 built M1 to M10 (see the results files). This session:
+All 14 milestones are done and the code is tagged `v1.0.0`. This session:
 
-| Package | What it does |
+| Area | What changed |
 |---|---|
-| `internal/server` | Shell: one event-loop goroutine owns the node; ticks and timers posted with a blocking send, peer messages with a non-blocking one; bounded proposal queue (4,096, full gives 429); group commit through `node.Batch`; HTTP/JSON API; `/status`, `/metrics` (Prometheus text, by hand); graceful `Close` and abrupt `Kill`. Wire codec (hand-written binary, fuzzed) and TCP transport (bounded per-peer queues that drop, reconnect with backoff, frame size limit). Request-path planted bugs B01, B02, B03, B10. |
-| `internal/api` | HTTP types (DynamoDB-style typed values, condition tree) and conversion to `kv`. |
-| `client/` | Sessions, retries with full jitter, leader hints, deadline gives `ErrUnknownOutcome` and discards the session, `ParseCondition`, `Options.Spread`. |
-| `cmd/quorumd`, `cmd/quorumctl` | Node binary; CLI with `status`, `put`, `get`, `update`, `delete`, `--if`. `make cluster`. |
-| `internal/harness` | Runs checker operations through the client (shared by the end-to-end test and chaos). |
-| `internal/chaos`, `cmd/quorum-chaos` | Real processes, one-way TCP fault proxy per peer link, nemesis (SIGKILL, SIGSTOP, isolate, minority partition, one-way loss, delay, reset), convergence check, Porcupine, artifact directories. Nightly CI workflow. |
+| `internal/bench`, `cmd/quorum-bench` | Closed and open-loop generators (open loop measures from the scheduled arrival), log-linear histogram, W1 to W3, rig capture and fsync probe, suites with leader and follower time breakdowns, engine amplification, bytes per committed entry, LSM and recovery benchmarks. |
+| `internal/chaos` | Failover benchmark (200 kills), phases from node logs. |
+| `internal/node`, `internal/raft`, `internal/lsm`, `internal/kv` | A2 send before fsync, A3 engine WAL off, A4 lazy commit, A5 step compaction, A6 lazy snapshots, all on by default; Restore finishes compaction on a write stall. |
+| `internal/server` | `/status` hashes only on request, `/debug/engine`, more histograms, bytes-sent counter. |
+| `internal/raftsim` | Full stack runs with every optimisation; INV-5/INV-11 wait for a missing index. |
+| Docs | README results-first, DESIGN section 14 (differences) and recomputed cost model, EVAL tables and predictions filled, RISKS M14 review, `docs/DEFEND.md`, `make demo`, `make bench-reference`. |
 
-**Done-when evidence**
+**Done-when evidence (M13)**
 
 | Box | Evidence |
 |---|---|
-| M11: `make cluster` demo, two concurrent debits, one succeeds | Transcript in `results/m11-cluster.md`; `TestConcurrentDebits` (10 rounds) |
-| M11: 10,000 ops, 8 clients, one leader kill, Porcupine Ok | `TestEndToEndLeaderKill`: Ok, 0 unknown |
-| M11: client tests against a fake server | `client_test.go` |
-| M11: `go test -race ./...` green, no goroutine leaks | Race suite green; `TestShutdownLeaksNothing` |
-| M11: wire codec fuzzed 60 s | 2,559,515 inputs |
-| M12: 100 runs, 70/30, 45 s: 0 violations, 0 unknown | 100 of 100 Ok, 2,516,306 operations, 891 faults (`results/m12-chaos.md`) |
-| M12: B01, B03, B09 within 20 runs | Runs 2, 1 and 1 |
-| M12: proxy tested on its own | `TestLinkModes`, `TestLinksAreDirectional` |
-| M12: failing run leaves everything in one directory | `TestFailedRunKeepsArtifacts`; the bug-hunt runs |
-| M12: runs on Linux in CI | `.github/workflows/nightly.yml` |
+| Every table in EVAL 5, 6 and 7 filled, raw output committed | EVAL 5.5, 5.6, 6, 7 filled with workspace numbers; `results/m13/`. Two cells are partial and say why: 1 GB recovery and snapshot transfer (state capped by the snapshot cascade), bloom benefit measured in the engine benchmark because W3 did not complete |
+| Each optimisation: before and after numbers, green 10,000 seeds and 15 of 15 on its commit | `results/m13/ablations.md`; `results/m13/suites/summary.txt` (A4 `9ed4f12`, A2 `afb037c`, A3 `0e1a7a3`, A5 `fa640cb`, A6 `db5d90f`, Restore fix `afd17d5`) |
+| Predictions table filled, including misses | EVAL 8 |
+| Leader CPU profile at peak, top five noted | `results/m13/leader-3D.pprof`, `results/m13/performance.md` |
+| Open-loop generator shown to report queueing delay | `TestOpenLoopSeesStall`: open p99 971 ms vs closed 1.3 ms against a stalled server |
 
-The harness found no Quorum bugs in M11 or M12. It found one harness bug (a port collision between campaigns; FAILURE_LOG), and the campaign was rerun from the start.
+**Done-when evidence (M14)**
 
-## Next session: M13 and M14
+| Box | Evidence |
+|---|---|
+| Fresh clone: unit tests, 200-seed simulation, one planted bug and the 3-node demo in under 10 minutes | Fresh local clone in the workspace (2 vCPUs): `make test-short` 371 s, `make headline-sim SEEDS=1-200` 30 s (200 Ok), `make bug BUG=B01` 4 s (caught at seed 14), `make demo` 17 s; about 7 minutes in all. The first demo run exposed a script bug (`quorumctl status` exits 1 while a node is down), fixed |
+| Every README number links to a file in `results/` at the tag | README tables link `results/m13/…` and `results/m14-chaos.md` |
+| No "TBD" in the README | `grep -c TBD README.md` gives 0 |
+| Demo 90 s or less | `make demo` script; the recording is the owner's (DECISIONS) |
+| Limitations reviewed against RISKS.md | RISKS "M14 review" |
 
-M13: benchmarks on the reference rig (open question Q1), throughput and p99 at 3 and 5 nodes, failover time, the fsync probe, and three measured optimisations, each followed by the full fault suite. Candidates already noted: dropping the LSM's per-entry Raft-side work (A3), block cache or in-block search, letting writes run during compaction in the shell, chunked snapshot streaming. M14: results, README, demo recording, cost model with verified prices.
+Real bugs found this session: the Restore write stall under step compaction (fixed) and the snapshot cascade past a few hundred MB (open, in Limitations). Both were found by benchmarks, not the fault suite. Harness issues fixed: the status hash stall, the INV-11 false positive, the failover wait, the wiped-follower benchmark.
+
+## After v1.0.0
+
+- Reference-rig numbers: run `make bench-reference` on a dedicated machine (open question Q1).
+- Record the demo from `make demo`.
+- Fix the snapshot cascade: stream snapshot chunks from a pinned engine iterator off the event loop, and keep the log past a follower that is mid-install. Then rerun W3.
+- Find the open-loop tail at 50% load (check message drops under backpressure first).
+- Stretch goals in MILESTONES.
 
 ## Known issues
 
 - One headline run (seed 4562) fell under the 500-operation validity bar (487) and counts as invalid.
 - `make test` with `-race` takes about 100 s on 2 vCPUs, above the 90 s budget; seed counts under `-race` were cut to a thirtieth. On 2026-11-18 `go test -race -short ./...` took 168 s in the chat workspace, 160 s of it in `raftsim` (unchanged code; the workspace seems slower). Watch the CI time.
-- Flush runs inline inside `Apply`, so a write that fills the memtable pays for the whole flush. There is no immutable memtable yet (DESIGN 8.4 lists one).
+- Flush runs inline inside `Apply`, so a write that fills the memtable pays for the whole flush (compaction is stepped since A5). There is no immutable memtable yet (DESIGN 8.4 lists one).
 - Every table read decodes its whole 4 KiB block (about 19 µs for a key in the oldest of 10 tables). No block cache.
-- B13 and B15 are not caught by random full-stack seeds (reasons in `results/full-stack-planted-bugs.md`): a delete-heavy simulator workload might expose B13; B15 needs a disk-corruption fault the catalog does not have.
-- The LSM state machine builds InstallSnapshot data in memory from a pinned iterator, like M6 did. Fine at simulator sizes; a chunked stream straight from the iterator is the M11/M13 fix for large states.
+- B04, B13, B14 and B15 are not caught by random full-stack seeds on the shipped config (B04 since A6, B14 since A3; `results/m13/suites/notes.md`). For B13 and B15 (reasons in `results/full-stack-planted-bugs.md`): a delete-heavy simulator workload might expose B13; B15 needs a disk-corruption fault the catalog does not have.
+- The LSM state machine builds InstallSnapshot data in memory from a pinned iterator, like M6 did. Not fine past a few hundred MB: see the snapshot cascade in FAILURE_LOG. A chunked stream straight from the iterator, off the loop, is the fix.
 - `Restore` leaves empty engine directories behind (vfs cannot remove a directory). Harmless, and reused.
 - The production shell holds its lock for a whole compaction, so writes wait while one runs.
 - Chaos runs share one machine and one disk; SIGKILL keeps the page cache, so missing-fsync bugs stay a simulator-only check.
@@ -73,3 +82,6 @@ M13: benchmarks on the reference rig (open question Q1), throughput and p99 at 3
 - T6.8 (scripted stale-leader read) has no dedicated test. Stale reads are covered by Porcupine on every run and by B01/B12 being caught.
 - INV-4 only checks entries first applied while the cluster's highest term was below the new leader's term (cannot fire wrongly, may miss some cases). INV-3 runs every 2,000 events.
 - Ending any partition fault heals all links (`nemesis.go`).
+- The open-loop p99 at 50% load (387 ms at 3 nodes, workspace) is commit wait not explained by any node's fsync or loop turn; not isolated.
+- W3 does not complete: the state grows until the snapshot cascade.
+- One A3-suite run (seed 1573) fell under the 500-operation bar (439); explained in `results/m13/suites/notes.md`.

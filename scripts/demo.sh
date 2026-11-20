@@ -43,7 +43,7 @@ wait "$writer" 2>/dev/null || true
 first=$(awk -v k="$killed" '$1 > k {print $1; exit}' "$log")
 echo "   writes before the kill: $(awk -v k="$killed" '$1 <= k' "$log" | wc -l), after: $(awk -v k="$killed" '$1 > k' "$log" | wc -l)"
 echo "   first successful write $((first - killed)) ms after the kill"
-$ctl status
+$ctl status || true # exits 1 while a node is down
 rm -f "$log"
 
 say "4. 50 simulated fault schedules on the full stack (crashes, torn writes, partitions)"

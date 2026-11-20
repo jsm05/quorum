@@ -1,0 +1,14 @@
+# Resume bullets
+
+Three drafts. Every number links to `results/` at `v1.0.0`. Performance numbers
+are from a 2-vCPU test machine; say so if asked.
+
+- Built Quorum, a replicated key-value store in Go from scratch (Raft, an LSM storage engine, DynamoDB-style conditional writes, an idempotent client), with 0 linearizability violations across 10,000 simulated fault runs (16.6M operations, 313k injected crashes, torn writes and partitions) and 100 real-process chaos runs (4.3M operations).
+- Validated the test harness by planting 15 known distributed-systems bugs (stale reads, the Raft Figure 8 commit bug, missing fsyncs); all 15 were caught, 11 by random fault schedules, and the harness and benchmarks also caught 5 real bugs in my own code.
+- Profiled the cluster and shipped 5 optimisations, each re-verified by the full 10,000-run fault suite before merging, raising peak throughput 2.7x (729 to 1,944 writes/s) and cutting p99 latency from 2.0 s to 46 ms at the same load.
+
+Shorter versions, if space is tight:
+
+- Raft + LSM key-value store in Go; 0 linearizability violations in 10,000 simulated and 100 real-process fault runs.
+- 15 of 15 planted bugs caught by the harness; 5 real bugs found in my own code.
+- 2.7x throughput and p99 from 2.0 s to 46 ms via profiling, every change re-verified by the fault suite.
