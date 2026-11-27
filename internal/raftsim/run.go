@@ -127,6 +127,9 @@ func FullStack(cfg *Config) {
 	cfg.Node.LazyCommit = true      // A4 (M13)
 	cfg.Node.SendBeforeFsync = true // A2
 	cfg.Node.LazySnapshot = true    // A6
+	// Tiny chunks, so every snapshot transfer is many chunks and the
+	// network's loss, duplication and reordering hit the window (M15).
+	cfg.Node.SnapshotChunk = 64
 	cfg.Node.LSM = lsm.Options{MemtableSize: 4096, L0CompactionTrigger: 2, BaseLevelSize: 2048, TableSize: 2048,
 		DisableWAL: true, ManualMaintenance: true} // A3, A5
 }
