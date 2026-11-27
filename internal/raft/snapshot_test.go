@@ -270,3 +270,73 @@ func TestTrailingEntriesAvoidSnapshot(t *testing.T) {
 		t.Fatal("follower did not catch up from the log")
 	}
 }
+
+// A follower part-way through one transfer of a snapshot starts over when
+// a new transfer of the same snapshot begins (a new leader, or the same
+// leader starting again), instead of asking for a chunk the new transfer
+// has not reached. Found by the M15 fault suite (seed 1827): the follower
+// asked for chunk 9 of the old transfer, the new one had sent 8, and the
+// transfer stalled for good.
+func TestNewTransferOfSameSnapshotStartsOver(t *testing.T) {
+	r := voter(2, None)
+	var pieces []SnapshotPiece
+	step := func(stream, seq uint64, data string) Message {
+		r.Step(Message{Type: MsgSnap, From: 2, Term: 2, Snapshot: &SnapshotChunk{Index: 10, Term: 2, Stream: stream, Seq: seq, Data: []byte(data)}})
+		rd := r.Ready()
+		pieces = append(pieces, rd.SnapshotPieces...)
+		r.Advance(rd)
+		return rd.Messages[0]
+	}
+	step(1, 0, "a")
+	step(1, 1, "b")
+	step(1, 2, "c")
+	m := step(2, 0, "a") // a new transfer of the same snapshot
+	if m.Reject || m.RejectHint != 1 || m.Context != 2 {
+		t.Fatalf("reply %+v, want an ack of chunk 0 of transfer 2", m)
+	}
+	if last := pieces[len(pieces)-1]; last.Seq != 0 {
+		t.Fatalf("driver got piece %+v, want a new chunk 0 so it starts over", last)
+	}
+	if m := step(1, 3, "d"); !m.Reject || m.RejectHint != 0 || m.Context != 1 {
+		t.Fatalf("late chunk of the old transfer: reply %+v, want a rejection", m)
+	}
+}
+
+// A reply overtaken by a newer one (the network reorders) is ignored: it
+// does not restart the transfer. Found by the M15 fault suite (seed 1827),
+// where reordered acks restarted the transfer about 70 times a second.
+func TestReorderedSnapshotAckIsIgnored(t *testing.T) {
+	tn := newNet(t, 3, func(c *Config) { c.SnapshotWindow = 4 })
+	l := tn.electLeader()
+	f := ID(1)
+	if f == l {
+		f = 2
+	}
+	tn.isolate(f)
+	for i := 0; i < 20; i++ {
+		tn.nodes[l].Propose([]byte{byte(i)})
+	}
+	tn.deliver()
+	r := tn.nodes[l]
+	st := r.Status()
+	e, _ := r.Entry(st.Applied)
+	meta := SnapshotMeta{Index: st.Applied, Term: e.Term}
+	opened, closed := 0, 0
+	r.SetSnapshot(Snapshot{Meta: meta, Open: func() SnapshotStream {
+		opened++
+		return &countStream{meta: meta, n: 20, closed: &closed}
+	}})
+	r.Compact(meta.Index)
+	tn.heal()
+	tn.drop = func(m Message) bool { return m.Type == MsgSnapResp } // we deliver the replies by hand
+	for i := 0; i < 20 && opened == 0; i++ {
+		tn.tickAll(1)
+	}
+	pr := r.prs[f]
+	// Acks for chunks 0 and 1 arrive in the wrong order.
+	r.Step(Message{Type: MsgSnapResp, From: f, Term: r.Status().Term, Index: meta.Index, Context: pr.streamID, RejectHint: 2})
+	r.Step(Message{Type: MsgSnapResp, From: f, Term: r.Status().Term, Index: meta.Index, Context: pr.streamID, RejectHint: 1})
+	if opened != 1 || pr.sbase != 2 {
+		t.Fatalf("after a reordered ack: opened %d streams, window starts at %d; want 1 and 2", opened, pr.sbase)
+	}
+}

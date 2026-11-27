@@ -44,6 +44,7 @@ type progress struct {
 	// sent and not yet acknowledged, the first being chunk sbase. snext is
 	// the next chunk to take from the stream, sdone that the stream ended.
 	stream    SnapshotStream
+	streamID  uint64
 	win       [][]byte
 	sbase     uint64
 	snext     uint64
@@ -98,6 +99,7 @@ type Raft struct {
 	readStates   []ReadState         // confirmed reads, handed out by Ready
 
 	snap      *Snapshot       // latest local snapshot, sent to followers that fell behind it
+	streams   uint64          // leader: transfers started in this term
 	recv      *recvSnap       // follower: the snapshot being received
 	pieces    []SnapshotPiece // follower: received chunks for the driver
 	toInstall *Snapshot       // follower: a complete snapshot for the driver to install
@@ -122,8 +124,9 @@ type readReq struct {
 // recvSnap is a snapshot being received chunk by chunk. The chunks
 // themselves go to the driver as they arrive; only the position is kept.
 type recvSnap struct {
-	meta SnapshotMeta
-	next uint64 // next chunk wanted
+	meta   SnapshotMeta
+	stream uint64 // the transfer, as the leader named it
+	next   uint64 // next chunk wanted
 }
 
 // New returns a node restored from its persisted hard state, the snapshot
@@ -236,6 +239,7 @@ func (r *Raft) becomeCandidate() {
 
 func (r *Raft) becomeLeader() {
 	r.role = Leader
+	r.streams = 0
 	r.lead = r.id
 	r.resetTimers()
 	r.resetProgress()
@@ -552,6 +556,11 @@ func (r *Raft) startSnapshot(to ID, pr *progress) {
 	}
 	pr.state = sendingSnapshot
 	pr.snapIndex = pr.stream.Meta().Index
+	// A new name for every transfer, unique across leaders (one leader per
+	// term): a follower part-way through an older transfer of the same
+	// snapshot must start over, not continue from where that one was.
+	r.streams++
+	pr.streamID = r.term<<20 | r.streams&(1<<20-1)
 	pr.win, pr.sbase, pr.snext, pr.sdone = nil, 0, 0, false
 	pr.sprogress, pr.goBack = true, 0
 	r.fillWindow(to, pr)
@@ -562,6 +571,9 @@ func (r *Raft) startSnapshot(to ID, pr *progress) {
 func (r *Raft) fillWindow(to ID, pr *progress) {
 	for len(pr.win) < r.window && !pr.sdone {
 		data, last := pr.stream.Next(r.chunkSize)
+		if data == nil && !last {
+			break // the stream failed; the driver stops the node
+		}
 		pr.win = append(pr.win, data)
 		pr.sdone = last
 		r.sendChunk(to, pr, pr.snext, data, last)
@@ -580,7 +592,7 @@ func (r *Raft) resendWindow(to ID, pr *progress) {
 func (r *Raft) sendChunk(to ID, pr *progress, seq uint64, data []byte, last bool) {
 	m := pr.stream.Meta()
 	r.send(Message{Type: MsgSnap, To: to, Snapshot: &SnapshotChunk{
-		Index: m.Index, Term: m.Term, Seq: seq, Last: last, Data: data,
+		Index: m.Index, Term: m.Term, Stream: pr.streamID, Seq: seq, Last: last, Data: data,
 	}})
 }
 
@@ -617,14 +629,17 @@ func (r *Raft) handleSnapResponse(m Message) {
 		r.sendAppends(m.From)
 		return
 	}
-	if pr.state != sendingSnapshot || m.Index != pr.snapIndex {
+	if pr.state != sendingSnapshot || m.Index != pr.snapIndex || m.Context != pr.streamID {
 		return // about a transfer we are no longer doing
 	}
 	want := m.RejectHint
 	if want < pr.sbase {
-		// It lost what it had (a restart): start again, from a fresh stream.
-		r.startSnapshot(m.From, pr)
-		return
+		if m.Reject && want == 0 {
+			// It has nothing of this transfer (it restarted): start again,
+			// from a fresh stream.
+			r.startSnapshot(m.From, pr)
+		}
+		return // otherwise a late reply, overtaken by a newer one
 	}
 	if want > pr.snext {
 		return // cannot happen: it acknowledged a chunk we never sent
@@ -684,19 +699,19 @@ func (r *Raft) Compact(index uint64) {
 // with a rejection naming the chunk it actually wants.
 func (r *Raft) handleSnapshot(m Message) {
 	ch := m.Snapshot
-	resp := Message{Type: MsgSnapResp, To: m.From, Index: ch.Index}
+	resp := Message{Type: MsgSnapResp, To: m.From, Index: ch.Index, Context: ch.Stream}
 	if ch.Index <= r.commit {
 		resp.Commit = r.commit // already have everything it covers
 		r.send(resp)
 		return
 	}
-	if r.recv == nil || r.recv.meta.Index != ch.Index {
+	if r.recv == nil || r.recv.stream != ch.Stream {
 		if ch.Seq != 0 {
 			resp.Reject, resp.RejectHint, resp.Commit = true, 0, r.commit
 			r.send(resp)
 			return
 		}
-		r.recv = &recvSnap{meta: SnapshotMeta{Index: ch.Index, Term: ch.Term}}
+		r.recv = &recvSnap{meta: SnapshotMeta{Index: ch.Index, Term: ch.Term}, stream: ch.Stream}
 	}
 	if ch.Seq != r.recv.next {
 		resp.Reject, resp.RejectHint, resp.Commit = true, r.recv.next, r.commit

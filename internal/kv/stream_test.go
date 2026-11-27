@@ -166,3 +166,37 @@ func TestStreamedRestoreWithManualMaintenance(t *testing.T) {
 		t.Fatal("a write after the restore diverged")
 	}
 }
+
+// A read error in the middle of a stream returns no chunk and stops the
+// state machine (Err), instead of panicking or sending half a chunk. Found
+// by the M15 fault suite (seed 5899): a crash point fired while the leader
+// read a table for a snapshot chunk.
+func TestStreamReadErrorStopsTheEngine(t *testing.T) {
+	fs := newCrashFS(3)
+	src, err := OpenLsmSM(fs, smDir, 5, tinyLSM())
+	mustT(t, err)
+	pad := strings.Repeat("x", 200)
+	for i := 1; i <= 2000; i++ {
+		src.Apply(uint64(i), 1, Encode(Command{Kind: CmdPut, Key: fmt.Sprintf("k%05d", i), Item: Item{"pad": S(pad)}}))
+	}
+	mustT(t, src.Err())
+	st := src.OpenStream()
+	if _, last := st.Next(64); last {
+		t.Fatal("the state fits in one chunk; the test needs more")
+	}
+	fs.Crash()
+	failed := false
+	for i := 0; i < 10000; i++ {
+		data, last := st.Next(64)
+		if data == nil && !last {
+			failed = true
+			break
+		}
+		if last {
+			break
+		}
+	}
+	if !failed || src.Err() == nil {
+		t.Fatalf("after a disk crash: stream failed %v, Err %v; want a failed chunk and an error", failed, src.Err())
+	}
+}

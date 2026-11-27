@@ -69,6 +69,7 @@ func (t MsgType) String() string {
 //	Snap                Snapshot = one chunk of the leader's snapshot
 //	SnapResp            Index = snapshot index, RejectHint = next chunk wanted,
 //	                    Reject = that chunk arrived out of order,
+//	                    Context = the transfer (SnapshotChunk.Stream) it answers,
 //	                    Commit = follower's commit (>= Index once installed)
 type Message struct {
 	Type       MsgType
@@ -120,10 +121,12 @@ type SnapshotStream interface {
 	Close()
 }
 
-// SnapshotChunk is one piece of a snapshot in transit. Seq counts chunks
-// from 0; Last marks the final one.
+// SnapshotChunk is one piece of a snapshot in transit. Stream names the
+// transfer (unique per leader term), Seq counts its chunks from 0, and Last
+// marks the final one.
 type SnapshotChunk struct {
 	Index, Term uint64
+	Stream      uint64
 	Seq         uint64
 	Last        bool
 	Data        []byte

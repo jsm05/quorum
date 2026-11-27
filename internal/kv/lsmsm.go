@@ -525,6 +525,7 @@ const streamMagic = 'R'
 
 // Stream is a snapshot pinned at one applied index, read in chunks.
 type Stream struct {
+	sm          *LsmSM
 	it          *lsm.Iterator
 	index, term uint64
 	started     bool
@@ -532,15 +533,16 @@ type Stream struct {
 
 // OpenStream pins the current state. Close it when done.
 func (s *LsmSM) OpenStream() *Stream {
-	return &Stream{it: s.db.NewIterator(), index: s.applied, term: s.term}
+	return &Stream{sm: s, it: s.db.NewIterator(), index: s.applied, term: s.term}
 }
 
 // Point returns the applied index and term the stream was pinned at.
 func (st *Stream) Point() (index, term uint64) { return st.index, st.term }
 
 // Next returns the next chunk of about max bytes (a record is never split)
-// and whether it is the last. A read error means the engine is broken and
-// there is nothing sensible to send, so it panics, like a failed fsync.
+// and whether it is the last. On a read error it returns nil and false and
+// records the error on the state machine (Err), so the node stops; nothing
+// half-read is sent.
 func (st *Stream) Next(max int) ([]byte, bool) {
 	var b []byte
 	it := st.it
@@ -562,7 +564,8 @@ func (st *Stream) Next(max int) ([]byte, bool) {
 		it.Next()
 	}
 	if err := it.Err(); err != nil {
-		panic(fmt.Sprintf("kv: snapshot stream: %v", err))
+		st.sm.setErr(fmt.Errorf("kv: snapshot stream: %w", err))
+		return nil, false
 	}
 	return b, !it.Valid()
 }
