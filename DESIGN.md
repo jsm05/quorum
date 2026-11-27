@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Author | Jashan Singh Mehta |
-| Status | Built (v1.0.0). Section 14 lists where the build differs from this plan |
-| Last updated | 20 Nov 2026 |
+| Status | Built (v1.1.0). Section 14 lists where the build differs from this plan |
+| Last updated | 27 Nov 2026 |
 | Related | [MILESTONES.md](MILESTONES.md), [TEST_SPEC.md](TEST_SPEC.md), [EVAL_AND_METRICS.md](EVAL_AND_METRICS.md), [RISKS.md](RISKS.md) |
 
 This is written like an internal design doc: the product case first, then the system. It is a learning project, and section 12 says plainly which parts I would never run in production.
@@ -522,10 +522,10 @@ cost_per_month(W)  = fixed_per_month + W x transfer_per_write
 | Instance | c7g.large at $0.0725/h | price check, 20 Nov 2026 |
 | Volume | 100 GB gp3 at $0.08/GB-month | same |
 | Cross-AZ transfer | $0.02/GB (charged on both sides) | same |
-| Bytes sent to peers per write | 491 (both followers together, W1) | `results/m13/final.jsonl`, W1-3D-followers `replication` |
+| Bytes sent to peers per write | 4,472, the worst of five runs (491 to 4,472; both followers together, W1) | `results/m13/final.jsonl`, `results/m15/README.md` |
 | Sustainable rate | 887 writes/s (3 nodes), 605 (5 nodes): 50% of peak | `results/m13/performance.md` |
 
-Fixed: `3 x (0.0725 x 730 + 0.08 x 100) = $182.78/month` (5 nodes: $304.63). Transfer: `491 B x $0.02/GB = $0.0098 per million writes` (5 nodes: about $0.0196). A W1 write replicates the update, not the 1 KB item, which is why this is a quarter of the planning estimate (1.2 KB per follower).
+Fixed: `3 x (0.0725 x 730 + 0.08 x 100) = $182.78/month` (5 nodes: $304.63). Transfer: `4,472 B x $0.02/GB = $0.089 per million writes` (5 nodes: about $0.179). A W1 write replicates only the update, so the best run sent 491 bytes; the spread between runs is most likely resends of in-flight entries when acknowledgements are slow (M15 notes). The worst value is used.
 
 **DynamoDB, same region.**
 
@@ -539,18 +539,18 @@ Fixed: `3 x (0.0725 x 730 + 0.08 x 100) = $182.78/month` (5 nodes: $304.63). Tra
 
 | Sustained rate | Quorum, 3 nodes | Quorum, 5 nodes | DynamoDB on demand | DynamoDB provisioned at 70% |
 |---|---|---|---|---|
-| 100 writes/s | $0.705 | $1.179 | $0.625 | $0.258 |
-| 1,000 writes/s | $0.079 (above measured capacity) | $0.136 (above measured capacity) | $0.625 | $0.258 |
+| 100 writes/s | $0.785 | $1.338 | $0.625 | $0.258 |
+| 1,000 writes/s | $0.159 (above measured capacity) | $0.295 (above measured capacity) | $0.625 | $0.258 |
 | 5,000 writes/s | not reachable by one Raft group as measured | not reachable | $0.625 | $0.258 |
 
-**Break-even, infrastructure only.** 3 nodes against on demand: `182.78 / (0.625 - 0.0098) = 297 million writes/month`, about **113 writes/s**; against provisioned at 70%: about **280 writes/s**. 5 nodes: 191 and 486 writes/s.
+**Break-even, infrastructure only.** 3 nodes against on demand: `182.78 / (0.625 - 0.089) = 341 million writes/month`, about **130 writes/s**; against provisioned at 70%: about **410 writes/s**. 5 nodes: 260 and 1,470 writes/s.
 
 **Break-even with people.** Add a quarter of one engineer for on-call, upgrades and capacity work, about $3,300/month fully loaded:
 
 | Against | 3 nodes | 5 nodes |
 |---|---|---|
-| On demand | 5,661 M writes/month, about **2,150 writes/s** | about 2,270 writes/s |
-| Provisioned at 70% | 14,037 M writes/month, about **5,340 writes/s** | about 5,760 writes/s |
+| On demand | 6,503 M writes/month, about **2,480 writes/s** | about 3,080 writes/s |
+| Provisioned at 70% | 20,670 M writes/month, about **7,870 writes/s** | about 17,350 writes/s |
 
 Both are above what one group sustained here (887 writes/s at 3 nodes, 605 at 5). Even if a real rig sustains several times the workspace number, the provisioned break-even is past the single-group design's reach. **Quorum never breaks even against provisioned DynamoDB inside the capacity of the design**, and a quarter of an engineer is a generous underestimate for running a database. The planning conclusion stands; the measured inputs made the infrastructure even cheaper and the capacity much lower.
 
@@ -578,11 +578,11 @@ Each row has its reasoning in [docs/DECISIONS.md](docs/DECISIONS.md) under the m
 |---|---|---|---|
 | 8.2 | A `SnapshotMarker` WAL record | No marker; the snapshot (later the engine) is made durable first, then the WAL is rewritten | M6 |
 | 8.4 | Immutable memtable and background flush | Flush inside the write; compaction became resumable steps at M13 (A5) | M8, M13 |
-| 8.4 | Snapshots streamed in chunks from the engine | Built in memory as one byte slice (from a pinned iterator) and sent in 64 KiB chunks, one at a time. This is the cause of the open snapshot cascade in FAILURE_LOG | M10, M13 |
+| 8.4 | Snapshots streamed in chunks from the engine | Until M15, built in memory as one byte slice and sent one chunk per round trip, which caused the snapshot cascade (FAILURE_LOG). Since M15: raw records streamed from a pinned iterator, up to 8 chunks in flight, written straight into a new engine on the follower; a transfer keeps its snapshot and the log is kept past it | M10, M13, M15 |
 | 8.5 | Two fsyncs per write, then A2 and A3 | A2 and A3 shipped, plus A4 to A6 found by profiling; each re-verified by the full fault suite | M13 |
 | 8.7 | Configuration as listed originally | Five M13 defaults added to the table | M13 |
 | 11 | ReadIndex for reads | As planned; W2 shows reads cost about the same as writes | M13 |
-| 12.1 | Assumed throughput and 1.2 KB per follower per write | Measured 887 writes/s sustainable (workspace) and 491 bytes per write to both followers | M14 |
+| 12.1 | Assumed throughput and 1.2 KB per follower per write | Measured 887 writes/s sustainable (workspace) and 491 to 4,472 bytes per write to both followers (worst used) | M14, M15 |
 | 13 | Q1 decided at M13 | Left open, with workspace numbers labelled | M13 |
 
 ## 15. References

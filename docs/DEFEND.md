@@ -307,3 +307,37 @@ at its last flushed state and the node replays the Raft log from there. The one
 rule is that the node only cuts the Raft log behind a checkpoint, and with the
 WAL off a checkpoint flushes the memtable. Cutting the log past the flushed index
 would lose every entry between the flushed index and the cut on that node.
+
+## M15. Snapshot streaming
+
+**1. Why did a lagging follower never catch up before M15?**
+Three things together. Each chunk waited for the previous one's reply, so 100
+MB took 66 s. Every checkpoint (every 10,000 entries, about 6 s under load)
+restarted the transfer from chunk 0, so a transfer longer than 6 s never ended.
+And every heartbeat resent the current chunk, which forked another copy of the
+transfer: 4.9 million chunks in the reproduction test.
+
+**2. Why can't the leader cut its log while a snapshot is in flight?**
+The follower installs the snapshot at index S and then needs entries S+1 on
+from the leader's log. If the leader cut past S, the follower would need yet
+another snapshot. `SnapshotFloor` stops the node cutting past the lowest S in
+flight.
+
+**3. Why name each transfer?**
+A follower part-way through transfer A of snapshot S asked a new transfer B of
+the same S for chunk 9 while B had only sent 8, and the leader ignored it
+forever (seed 1827). With names, a chunk 0 with a new name tells the follower
+to start over, and the leader ignores replies about other transfers.
+
+**4. What happens if a follower crashes in the middle of a transfer?**
+Chunks go into a new engine directory that nothing points to yet, so after the
+crash the old engine is current and the partial one is removed at open. The
+follower's Raft has forgotten the transfer, so it rejects the next chunk asking
+for chunk 0, and only that explicit request restarts the transfer.
+`TestCrashDuringStreamedRestore` crashes at every filesystem operation.
+
+**5. The fault suite failed on your fix. What does that say?**
+That the 10,000-seed rule works: the first run found three bugs in new code
+that passed every unit test I had written for it. It is also why the simulator
+now sends 64-byte chunks: with real chunk sizes, every simulated transfer was
+one chunk and none of that code ran under faults.

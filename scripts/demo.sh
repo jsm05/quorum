@@ -40,9 +40,11 @@ echo "   killed node $leader (the leader)"
 sleep 3
 kill "$writer" 2>/dev/null || true
 wait "$writer" 2>/dev/null || true
-first=$(awk -v k="$killed" '$1 > k {print $1; exit}' "$log")
 echo "   writes before the kill: $(awk -v k="$killed" '$1 <= k' "$log" | wc -l), after: $(awk -v k="$killed" '$1 > k' "$log" | wc -l)"
-echo "   first successful write $((first - killed)) ms after the kill"
+# A write in flight at the kill can still land just after it, so report
+# the longest gap between successful writes from the kill on.
+gap=$(awk -v k="$killed" 'BEGIN{p=k; m=0} $1 > k {if ($1-p > m) m=$1-p; p=$1} END{print m}' "$log")
+echo "   longest gap between successful writes after the kill: ${gap} ms"
 $ctl status || true # exits 1 while a node is down
 rm -f "$log"
 

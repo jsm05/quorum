@@ -104,7 +104,7 @@ Re-read against the README's claims and Limitations section.
 | R-COR-7 | Happened. After A6, B04 (Figure 8) is caught only by the scripted test; after A3, B14 too. | Stated in "Would the harness notice a bug?" |
 | R-COR-11 | Each of A2 to A6 passed the full suite on its own commit. The one bug an optimisation introduced (Restore under step compaction) was found by a benchmark, not the suite, because the simulator's snapshots are tiny. | In the bugs table |
 | R-ENV-4 | The rig was not chosen (Q1); every performance number is labelled a workspace smoke number and `make bench-reference` reruns them. | Status line and Performance section |
-| R-SCO-7 | Underestimated. Snapshot transfer is not just linear: it is built on the event loop as one slice and sent one chunk per round trip, 66 s for 100 MB, which makes a lagging follower unrecoverable past a few hundred MB. | Limitations, third bullet |
+| R-SCO-7 | Underestimated at M13: the transfer was built on the event loop as one slice and sent one chunk per round trip (66 s for 100 MB), so a lagging follower never caught up past a few hundred MB. Fixed in M15 (39 s for 1.1 GB). What is left: a follower that falls behind needs a full snapshot. | Limitations |
 | R-CLM-3 | The origin story names no company and no system. Still to confirm before going public: nothing in the repo comes from work. | |
 | R-CLM-5 | Prices re-checked on 20 Nov 2026 from price trackers, not AWS's own pages (the workspace cannot fetch them); stated in DESIGN 12.1. | Production section |
 | R-CLM-6 | Open: making the repo public is the owner's call. | |

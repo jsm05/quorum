@@ -1,0 +1,28 @@
+{
+ "rig": {
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cores": 2,
+  "gomaxprocs": 2,
+  "ram_gb": 7.8,
+  "disk": "/dev/vda ext4 252G 15G 28G 34% /",
+  "os": "Linux 6.18.44-fc-v880 x86_64",
+  "go": "go1.24.7",
+  "commit": "472e3d1",
+  "fsync_probe": {
+   "count": 1000,
+   "mean_ms": 0.201,
+   "p50_ms": 0.179,
+   "p95_ms": 0.322,
+   "p99_ms": 0.466,
+   "p999_ms": 1.048,
+   "max_ms": 2.737
+  },
+  "taken": "2026-11-27T16:22:07+05:30"
+ },
+ "items": 1000000,
+ "flags": "--inject-peer-delay=500us --snapshot-threshold=10000",
+ "data_bytes_per_node": 1184925361,
+ "restart_seconds": 35.306491334,
+ "snapshot_seconds": 39.163472582,
+ "snap_index_installed": 1019315
+}

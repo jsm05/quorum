@@ -2,26 +2,26 @@
 
 One DynamoDB partition, built from scratch in Go: Raft replication, an LSM storage engine, conditional writes, and an idempotent client. The main result is not the database. It is the evidence that it stays linearizable while nodes crash, disks forget and networks partition.
 
-> **Status: v1.0.0, all 14 milestones done.** Performance numbers are from a 2-vCPU cloud workspace and are labelled as smoke numbers; the reference-rig run is one command (`make bench-reference`). See [docs/PROGRESS.md](docs/PROGRESS.md).
+> **Status: v1.1.0.** All 14 planned milestones, plus M15, which fixed the snapshot bug M13 found. Performance numbers are from a 2-vCPU cloud workspace and are labelled as smoke numbers; the reference-rig run is one command (`make bench-reference`). See [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Results
 
-Measured on the code tagged `v1.0.0`. Raw output for every number is in [`results/`](results/).
+Measured on the code tagged `v1.1.0` unless a row says otherwise. Raw output for every number is in [`results/`](results/).
 
 ### Correctness under faults
 
 | Tier | Runs | Operations checked | Faults injected | Linearizability violations | Inconclusive | Stuck |
 |---|---|---|---|---|---|---|
-| Deterministic simulation, 3 and 5 nodes, full stack on the LSM engine ([results](results/m13/suites/notes.md)) | 10,000 valid of 10,000 | 16,621,548 | 313,567 | 0 | 0 | 0 |
-| Real processes, `kill -9`, pauses, partitions ([results](results/m14-chaos.md)) | 100 of 100 | 4,302,581 | 894 | 0 | 0 | 0 |
+| Deterministic simulation, 3 and 5 nodes, full stack on the LSM engine ([results](results/m15/README.md)) | 10,000 valid of 10,000 | 16,619,611 | 313,565 | 0 | 0 | 0 |
+| Real processes, `kill -9`, pauses, partitions ([results](results/m15/README.md#real-processes)) | 100 of 100 | 3,490,937 | 890 | 0 | 0 | 0 |
 
-Every optimisation in M13 was turned on in its own commit and had to pass the full 10,000-seed run and the planted-bug run on that commit before it shipped ([summary](results/m13/suites/summary.txt)).
+Every optimisation in M13 and the M15 fix had to pass the full 10,000-seed run and the planted-bug run on the commit that shipped it ([summary](results/m13/suites/summary.txt)). The first M15 run failed on two seeds; the three bugs behind them are in the table below, and the suite was rerun from the start.
 
-**Would the harness notice a bug?** All 15 planted bugs are caught ([full stack](results/m13/suites/bugs-restore-fix.md), [storage](results/storage-planted-bugs.md)). On the shipped configuration random simulator seeds catch 11 through the whole system, including a stale read from a deposed leader, a double-applied retry, a condition checked too early and a vote sent before it was persisted. Four are caught only by targeted tests: the Raft paper's Figure 8 commit bug, a resurrected tombstone, a missing directory fsync and a WAL that trusts bad checksums. Two of those (Figure 8, the directory fsync) were caught by random seeds before the M13 optimisations changed the schedules; [why](results/m13/suites/notes.md).
+**Would the harness notice a bug?** All 15 planted bugs are caught ([full stack](results/m13/suites/bugs-M15.md), [storage](results/storage-planted-bugs.md)). Random simulator seeds catch 12 through the whole system, including a stale read from a deposed leader, a double-applied retry, a condition checked too early, a vote sent before it was persisted and the Raft paper's Figure 8 commit bug. Three are caught only by targeted storage tests: a resurrected tombstone, a missing directory fsync and a WAL that trusts bad checksums. Whether random seeds hit Figure 8 depends on the schedules: it was caught, then not after M13, then caught again after M15 ([why](results/m13/suites/notes.md)).
 
 ### Performance
 
-Workspace smoke numbers: Intel Xeon 2.1 GHz, **2 shared vCPUs** for all nodes and the load generator, ext4 on a virtual disk, fsync p50 0.22 ms / p99 0.39 ms, Go 1.24.7, shortened runs. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. ([details](results/m13/performance.md))
+Workspace smoke numbers: Intel Xeon 2.1 GHz, **2 shared vCPUs** for all nodes and the load generator, ext4 on a virtual disk, fsync p50 0.22 ms / p99 0.39 ms, Go 1.24.7, shortened runs. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. Measured at M13 on v1.0.0 ([details](results/m13/performance.md)); M15 did not change throughput ([A/B](results/m15/README.md#no-throughput-regression-ab-w1txt-w1-3dlog)).
 
 | | 3 nodes | 5 nodes |
 |---|---|---|
@@ -29,9 +29,14 @@ Workspace smoke numbers: Intel Xeon 2.1 GHz, **2 shared vCPUs** for all nodes an
 | p50 / p99 write latency at 50% of peak (open loop) | 3.9 ms / 387 ms | 4.6 ms / 766 ms |
 | p50 / p99 linearizable read latency at 50% of peak (W2, 3 nodes) | 3.6 ms / 522 ms | not run |
 
-| Failover after `kill -9` of the leader (200 trials, 3 nodes) | p50 | p99 |
+| Failover after `kill -9` of the leader (200 trials, 3 nodes, v1.0.0) | p50 | p99 |
 |---|---|---|
 | Time to the next successful write | 603 ms | 1,067 ms |
+
+| Snapshot to a follower that missed 30,000 writes | v1.0.0 | v1.1.0 |
+|---|---|---|
+| About 100 MB of state | 66 s | 4.0 s |
+| About 1.1 GB of state | never caught up | 39 s |
 
 What M13's profiling and six optimisations did, at the same offered load (365 writes/s, 3 nodes):
 
@@ -48,7 +53,6 @@ The biggest wins came from profiling, not from the optimisations I planned: 37% 
 - The simulation covers everything except sockets, timers and goroutines. The real-process runs cover those, with far fewer runs.
 - `kill -9` does not lose data the kernel already accepted, so missing-fsync bugs are only tested in simulation, on a filesystem that forgets everything not synced.
 - All nodes ran on one 2-vCPU machine. Network delay was injected, not real, and the nodes competed for CPU, which is also why the p99s are hundreds of milliseconds. They are not reference numbers.
-- A state that grows past a few hundred MB while a follower lags is not handled (see Limitations).
 
 Full list: [TEST_SPEC.md section 7](TEST_SPEC.md#7-what-these-tests-do-not-show).
 
@@ -70,7 +74,7 @@ No `make`? Each target is one `go` command, listed in [Setup](#setup).
 
 1. Start three nodes. `quorumctl status` shows one leader.
 2. Create an account with a balance of 100. Fire two debits of 80 at the same time. One succeeds, the other gets `ConditionalCheckFailed`. The balance is 20, not -60.
-3. Stream writes and `kill -9` the leader. The script prints how long until the first write succeeds on the new leader.
+3. Stream writes and `kill -9` the leader. The script prints the longest gap between successful writes after the kill (about 0.6 s on the workspace).
 4. Run 50 simulated fault schedules on the full stack: 0 violations.
 5. Turn on planted bug B01 (the leader reads without confirming it is still leader). The checker finds a stale read in the first few seeds.
 
@@ -136,9 +140,10 @@ Real bugs only; the 15 planted ones are above. Full entries: [docs/FAILURE_LOG.m
 | M4 | Unit tests (Figure 7 cases) | Followers matched the leader's log but never applied anything | Commit notifications were anchored at a match the leader had not heard back about, so followers could not use them | Anchor the commit at what the follower is known to have |
 | M9 | Model test, before the first commit | Nil pointer panic in a snapshot iterator during 10,000 writes | The iterator held the level slice itself; compaction edits it in place | Iterators copy the level |
 | M13 | W3 benchmark | A follower died installing a snapshot: "lsm: write stall" | With step compaction the engine refuses writes when L0 is full; `Restore` did not compact. The simulator's 5-key snapshots never filled L0 | `Restore` finishes compaction and retries (`afd17d5`) |
-| M13 | W3 benchmark | Leader changed every 8 s, then the kernel killed a node at 3.2 GB | Snapshots are built on the event loop as one slice, and transfer (66 s at 100 MB) outlasts the log window (6 s) | Open; in Limitations |
+| M13 | W3 benchmark | Leader changed every 8 s, then the kernel killed a node at 3.2 GB | Snapshots were built on the event loop as one slice and sent one chunk per round trip; every checkpoint restarted the transfer and every heartbeat started another copy, so a lagging follower never caught up | M15: windowed, named transfers streamed from a pinned engine iterator into a new engine (`7cb7bcb`) |
+| M15 | The fault suite, on the fix | A follower never caught up (seed 1827); a leader panicked (seed 5899) | Reordered acks restarted the transfer 70 times a second; a follower part-way through an older transfer of the same snapshot stalled a new one; a disk crash during a chunk read panicked instead of stopping the node | Three fixes with tests (`2866091`), suite rerun from the start |
 
-The harness also caught three bugs in itself (a port collision between chaos campaigns, a status endpoint that hashed the whole store on the event loop, an invariant that fired before a gap in its view filled), each logged with its fix. M11 and M12 found no Quorum bugs.
+So far 8 real bugs, 3 of them in the fix for another. The harness also caught three bugs in itself (a port collision between chaos campaigns, a status endpoint that hashed the whole store on the event loop, an invariant that fired before a gap in its view filled), each logged with its fix. M11 and M12 found no Quorum bugs.
 
 ## Decisions worth arguing about
 
@@ -158,9 +163,9 @@ All of them, with alternatives: [DESIGN.md section 11](DESIGN.md#11-key-decision
 
 A small team should use DynamoDB. With the measured throughput and prices checked on 20 Nov 2026 (us-east-1: c7g.large $0.0725/h, gp3 $0.08/GB-month, cross-AZ $0.01/GB each way; DynamoDB $0.625 per million on-demand writes, $0.00065 per WCU-hour):
 
-- Three c7g.large nodes with 100 GB each cost $183/month before any traffic. Replication added 491 bytes per write, about $0.01 per million writes.
-- On infrastructure alone Quorum beats on-demand DynamoDB above about 113 writes/s sustained, and provisioned DynamoDB (at 70% utilisation) above about 280 writes/s.
-- Add a quarter of an engineer to run it ($3,300/month) and break-even moves to about 2,150 writes/s against on-demand and 5,340 against provisioned. Both are above the 887 writes/s that 3 nodes sustained here (50% of peak).
+- Three c7g.large nodes with 100 GB each cost $183/month before any traffic. Replication added between 491 and 4,472 bytes per write depending on the run (M15 notes); at the worst that is about $0.09 per million writes.
+- On infrastructure alone Quorum beats on-demand DynamoDB above about 130 writes/s sustained, and provisioned DynamoDB (at 70% utilisation) above about 410 writes/s.
+- Add a quarter of an engineer to run it ($3,300/month) and break-even moves to about 2,480 writes/s against on-demand and 7,870 against provisioned. Both are above the 887 writes/s that 3 nodes sustained here (50% of peak).
 
 So it never pays for itself inside its own measured capacity, and getting more capacity means sharding, which is the part I did not build. The servers are cheap; the people are not. Full model and the list of what I would never build myself: [DESIGN.md section 12](DESIGN.md#12-what-i-would-never-build-in-production-and-why).
 
@@ -261,7 +266,8 @@ What surprised me most was that the biggest speedups came from reading a CPU pro
 
 - One Raft group. No sharding, so one leader's disk and CPU are the ceiling.
 - Fixed membership. Nodes cannot be added or removed at runtime, and a node that loses its disk cannot rejoin under the same ID.
-- Snapshots are built on the event loop as one byte slice and sent 64 KiB at a time. Past a few hundred MB of state, a follower that falls behind the log never catches up and the leader stalls building snapshots (FAILURE_LOG). The fix is a streamed snapshot from a pinned engine iterator, off the loop.
+- A follower that falls behind needs a full snapshot. At 1 GB on 2 vCPUs a heavy write burst made one follower install 9 of them, and once a write waited past the 10 s client deadline (cause not found). A larger log window, or shipping engine files instead of records, would help.
+- The open-loop p99 at 50% load is hundreds of milliseconds on the workspace and not fully explained; one W3 run had a 7 s stall.
 - Single-item operations only. No transactions, no queries, no indexes.
 - No authentication, no TLS, no backups.
 - Crash faults only. A disk that corrupts synced data is detected by checksum and the node stops. It is not repaired.

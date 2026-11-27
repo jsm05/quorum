@@ -289,15 +289,15 @@ Engine-only unless noted. Same rig rules.
 | Metric | Definition | How | Result (M13, workspace) |
 |---|---|---|---|
 | Bloom false positive rate | false positives / lookups of absent keys | 1,000,000 keys in, 1,000,000 absent keys probed (TEST_SPEC T8.5) | 0.825% (M8) |
-| Bloom benefit | data blocks read per W3 write, filters on vs off | Counter in the read path | 0.037 vs 4.54 blocks per absent-key lookup (engine benchmark, 1,000,000 keys; W3 itself did not complete) |
+| Bloom benefit | data blocks read per W3 write, filters on vs off | Counter in the read path | 0.037 vs 4.54 blocks per absent-key lookup (engine benchmark, 1,000,000 keys; the W3 suite does not count block reads) |
 | Write amplification | bytes written to SSTables and WAL / bytes of user keys and values | W1 for 10 minutes after preload | 4.75 |
 | Space amplification | bytes on disk / bytes of live user data | After the same run | 1.26 |
 | Point read latency | p50 and p99 for present and absent keys at 1,000,000 keys | Micro-benchmark | present 5 / 48 µs, absent under 1 / 7 µs |
 | Longest write stall | Longest time a write waited on flush or compaction | During W1 | none observed with step compaction; longest leader loop turn 145 ms |
-| Recovery time | Process start to ready to serve, with 1 GB of state | Kill, restart, time it | 0.08 s with 102 MB (1 GB not reachable here, see below) |
-| Snapshot transfer time | InstallSnapshot of 1 GB to an empty follower | Through real transport | 66 s for about 100 MB, to a follower that missed 30,000 writes (an empty follower is outside Raft's fault model) |
+| Recovery time | Process start to ready to serve, with 1 GB of state | Kill, restart, time it | M15, 1.1 GB: 0.46 s for a follower that was caught up when killed, 35 s for one that was already behind and needed a snapshot (M13: 0.08 s with 102 MB) |
+| Snapshot transfer time | InstallSnapshot of 1 GB to an empty follower | Through real transport | M15: 39 s for 1.1 GB and 4.0 s for 100 MB, to a follower that missed 30,000 writes (M13: 66 s for 100 MB; 1 GB not reachable). An empty follower is outside Raft's fault model |
 
-1 GB of state was not reachable on the workspace: past a few hundred MB a lagging follower triggers the snapshot cascade (FAILURE_LOG). Details: `results/m13/performance.md`.
+Details: `results/m13/performance.md`, `results/m15/README.md`.
 
 ## 8. Predictions (written 17 Nov 2026, before any code)
 

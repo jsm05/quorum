@@ -1,0 +1,26 @@
+15:48:39 preloading 100000 items of 1024 bytes
+15:49:32 preloaded in 53s
+15:49:53 closed    1 sessions:      333 ops/s, errors 0.000%, p50 2.96 ms, p99 6.50 ms
+15:50:13 closed    1 sessions:      327 ops/s, errors 0.000%, p50 2.96 ms, p99 7.46 ms
+15:50:33 closed    1 sessions:      325 ops/s, errors 0.000%, p50 2.96 ms, p99 7.26 ms
+15:50:53 closed    8 sessions:     1212 ops/s, errors 0.000%, p50 5.15 ms, p99 32.64 ms
+15:51:13 closed    8 sessions:     1277 ops/s, errors 0.000%, p50 5.02 ms, p99 31.87 ms
+15:51:33 closed    8 sessions:     1152 ops/s, errors 0.000%, p50 5.28 ms, p99 34.56 ms
+15:51:53 closed   32 sessions:     1439 ops/s, errors 0.000%, p50 17.02 ms, p99 123.39 ms
+15:52:13 closed   32 sessions:     1418 ops/s, errors 0.000%, p50 17.54 ms, p99 130.56 ms
+15:52:33 closed   32 sessions:     1358 ops/s, errors 0.000%, p50 18.30 ms, p99 124.42 ms
+15:52:54 closed  128 sessions:     1457 ops/s, errors 0.000%, p50 66.05 ms, p99 436.22 ms
+15:53:14 closed  128 sessions:     1468 ops/s, errors 0.000%, p50 70.14 ms, p99 423.94 ms
+15:53:34 closed  128 sessions:     1350 ops/s, errors 0.000%, p50 78.34 ms, p99 423.94 ms
+15:53:54 closed  512 sessions:     1420 ops/s, errors 0.000%, p50 284.67 ms, p99 1187.84 ms
+15:54:15 closed  512 sessions:     1439 ops/s, errors 0.000%, p50 292.86 ms, p99 921.60 ms
+15:54:35 closed  512 sessions:     1364 ops/s, errors 0.000%, p50 296.96 ms, p99 897.02 ms
+15:54:35 peak: 1457 ops/s at 128 sessions
+15:55:10 open  25% (   364/s): achieved    367/s valid true, p50 3.82 p99 89.60 p99.9 130.56 max 148.20 ms
+15:55:45 open  25% (   364/s): achieved    364/s valid true, p50 3.73 p99 62.72 p99.9 115.20 max 121.99 ms
+15:56:20 open  25% (   364/s): achieved    362/s valid true, p50 3.89 p99 68.10 p99.9 91.65 max 97.44 ms
+15:56:55 open  50% (   729/s): achieved    732/s valid true, p50 4.83 p99 643.07 p99.9 724.99 max 764.61 ms
+15:57:30 open  50% (   729/s): achieved    725/s valid true, p50 4.77 p99 585.73 p99.9 675.84 max 707.33 ms
+15:58:05 open  50% (   729/s): achieved    724/s valid true, p50 5.02 p99 552.96 p99.9 659.46 max 690.79 ms
+15:58:05 leader engine during the runs: write amp 4.70, space amp 1.24, files per level [1 5 52 7 0 0 0]
+15:58:05 leader sent 1383 bytes to its peers per committed entry

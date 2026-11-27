@@ -1,0 +1,16 @@
+15:40:38 preloading 300000 items of 1024 bytes
+15:43:47 preloaded in 3m8s
+15:44:09 closed   32 sessions:     1567 ops/s, errors 0.000%, p50 18.82 ms, p99 65.28 ms
+15:44:29 closed   32 sessions:     1384 ops/s, errors 0.000%, p50 20.10 ms, p99 77.31 ms
+15:44:49 closed   32 sessions:     1266 ops/s, errors 0.000%, p50 21.89 ms, p99 109.06 ms
+15:45:09 closed  128 sessions:     1386 ops/s, errors 0.000%, p50 75.26 ms, p99 440.32 ms
+15:45:29 closed  128 sessions:     1394 ops/s, errors 0.000%, p50 75.26 ms, p99 317.44 ms
+15:45:49 closed  128 sessions:     1522 ops/s, errors 0.000%, p50 68.10 ms, p99 473.09 ms
+15:46:09 closed  512 sessions:     1437 ops/s, errors 0.000%, p50 272.38 ms, p99 1925.12 ms
+15:46:30 closed  512 sessions:     1612 ops/s, errors 0.000%, p50 268.29 ms, p99 880.64 ms
+15:46:50 closed  512 sessions:     1327 ops/s, errors 0.000%, p50 305.15 ms, p99 1499.14 ms
+15:46:50 peak: 1437 ops/s at 512 sessions
+15:47:25 open  50% (   718/s): achieved    720/s valid true, p50 280.58 p99 6979.58 p99.9 7045.12 max 9238.98 ms
+15:48:00 open  50% (   718/s): achieved    714/s valid true, p50 4.26 p99 831.49 p99.9 872.45 max 885.39 ms
+15:48:35 open  50% (   718/s): achieved    710/s valid true, p50 4.08 p99 905.22 p99.9 978.94 max 1000.50 ms
+15:48:36 leader engine during the runs: write amp 9.18, space amp 1.01, files per level [0 6 55 264 0 0 0]

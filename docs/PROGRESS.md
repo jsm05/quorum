@@ -20,8 +20,15 @@ Updated at the end of every build session. The next session starts by reading th
 | M12 | Process-level chaos | done | 2026-11-19 | 100 of 100 runs Ok, B01/B03/B09 caught by run 2, see `results/m12-chaos.md` |
 | M13 | Benchmarks and three optimisations | done | 2026-11-20 | six optimisations, each with a green 10,000-seed and 15-bug suite; peak 729 to 1,944 writes/s, p99 2,040 to 46 ms at 365/s (workspace); see `results/m13/` |
 | M14 | Results, write-up, demo | done | 2026-11-20 | v1.0.0; Tier 2 100 of 100 Ok (4,302,581 operations, 894 faults), see `results/m14-chaos.md` |
+| M15 | Snapshot streaming (fixes the M13 cascade) | done | 2026-11-27 | 10,000/10,000 Ok and 15/15 on `2866091`; snapshot of 100 MB 66 s to 4.0 s, 1.1 GB in 39 s; W3 completes at the full preload; see `results/m15/README.md` |
 
-## Current state (end of session 6, 2026-11-20: M13 and M14)
+## Current state (end of session 7, 2026-11-27: M15)
+
+M15 fixed the snapshot cascade: windowed, named transfers streamed from a pinned engine iterator into a new engine on the follower, a transfer that keeps its snapshot, and a log floor. The reproduction test failed on v1.0.0 and passes now. The first fault suite on the fix failed on two seeds; the three bugs behind them were fixed with tests and the suite rerun from the start. Real-process campaign on the M15 code: 100 of 100 Ok, 3,490,937 operations, 890 faults. Code tagged `v1.1.0` (the owner pushes the tag).
+
+Open after M15: the open-loop p99 tail (and a 7 s stall in one W3 run), bytes per committed entry varying 3x between identical runs, and full snapshots under heavy write bursts at 1 GB. See README Limitations.
+
+## Session 6 (2026-11-20: M13 and M14)
 
 All 14 milestones are done and the code is tagged `v1.0.0`. This session:
 
@@ -60,7 +67,6 @@ Real bugs found this session: the Restore write stall under step compaction (fix
 
 - Reference-rig numbers: run `make bench-reference` on a dedicated machine (open question Q1).
 - Record the demo from `make demo`.
-- Fix the snapshot cascade: stream snapshot chunks from a pinned engine iterator off the event loop, and keep the log past a follower that is mid-install. Then rerun W3.
 - Find the open-loop tail at 50% load (check message drops under backpressure first).
 - Stretch goals in MILESTONES.
 
@@ -71,7 +77,6 @@ Real bugs found this session: the Restore write stall under step compaction (fix
 - Flush runs inline inside `Apply`, so a write that fills the memtable pays for the whole flush (compaction is stepped since A5). There is no immutable memtable yet (DESIGN 8.4 lists one).
 - Every table read decodes its whole 4 KiB block (about 19 µs for a key in the oldest of 10 tables). No block cache.
 - B04, B13, B14 and B15 are not caught by random full-stack seeds on the shipped config (B04 since A6, B14 since A3; `results/m13/suites/notes.md`). For B13 and B15 (reasons in `results/full-stack-planted-bugs.md`): a delete-heavy simulator workload might expose B13; B15 needs a disk-corruption fault the catalog does not have.
-- The LSM state machine builds InstallSnapshot data in memory from a pinned iterator, like M6 did. Not fine past a few hundred MB: see the snapshot cascade in FAILURE_LOG. A chunked stream straight from the iterator, off the loop, is the fix.
 - `Restore` leaves empty engine directories behind (vfs cannot remove a directory). Harmless, and reused.
 - The production shell holds its lock for a whole compaction, so writes wait while one runs.
 - Chaos runs share one machine and one disk; SIGKILL keeps the page cache, so missing-fsync bugs stay a simulator-only check.
@@ -83,5 +88,6 @@ Real bugs found this session: the Restore write stall under step compaction (fix
 - INV-4 only checks entries first applied while the cluster's highest term was below the new leader's term (cannot fire wrongly, may miss some cases). INV-3 runs every 2,000 events.
 - Ending any partition fault heals all links (`nemesis.go`).
 - The open-loop p99 at 50% load (387 ms at 3 nodes, workspace) is commit wait not explained by any node's fsync or loop turn; not isolated.
-- W3 does not complete: the state grows until the snapshot cascade.
+- One W3 open-loop run had a 7 s stall (cause not found; the logs were not kept).
+- Bytes per committed entry varied from 1.4 to 4.5 KB between identical runs, for the M13 and M15 binaries alike.
 - One A3-suite run (seed 1573) fell under the 500-operation bar (439); explained in `results/m13/suites/notes.md`.
