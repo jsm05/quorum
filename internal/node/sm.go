@@ -24,8 +24,16 @@ type StateMachine interface {
 	Snapshot() ([]byte, error)
 	Checkpoint() error                      // make everything applied durable
 	Restore(term uint64, data []byte) error // replace the state, durably
-	Err() error                             // a storage error; the node must stop
-	Maintain()                              // a bounded step of background work (compaction)
+
+	// Streamed snapshots (M15): OpenStream pins the current state and reads
+	// it in chunks; BeginRestore, RestoreChunk and FinishRestore take one
+	// in. Nothing changes until FinishRestore, which is durable like Restore.
+	OpenStream() raft.SnapshotStream
+	BeginRestore(meta raft.SnapshotMeta) error
+	RestoreChunk(data []byte) error
+	FinishRestore() error
+	Err() error // a storage error; the node must stop
+	Maintain()  // a bounded step of background work (compaction)
 	Close() error
 }
 
@@ -40,9 +48,43 @@ func openStateMachine(cfg Config, fs vfs.FS) (StateMachine, error) {
 	case "", EngineMem:
 		return openMemEngine(fs, cfg.SnapDir, cfg.MaxSessions)
 	case EngineLSM:
-		return kv.OpenLsmSM(fs, cfg.EngineDir, cfg.MaxSessions, cfg.LSM)
+		sm, err := kv.OpenLsmSM(fs, cfg.EngineDir, cfg.MaxSessions, cfg.LSM)
+		if err != nil {
+			return nil, err
+		}
+		return lsmEngine{sm}, nil
 	}
 	return nil, fmt.Errorf("unknown engine %q", cfg.Engine)
+}
+
+// lsmEngine adapts kv.LsmSM's streams to Raft's types.
+type lsmEngine struct{ *kv.LsmSM }
+
+func (e lsmEngine) OpenStream() raft.SnapshotStream { return lsmStream{e.LsmSM.OpenStream()} }
+func (e lsmEngine) BeginRestore(m raft.SnapshotMeta) error {
+	return e.LsmSM.BeginRestore(m.Index, m.Term)
+}
+
+type lsmStream struct{ *kv.Stream }
+
+func (s lsmStream) Meta() raft.SnapshotMeta {
+	i, t := s.Point()
+	return raft.SnapshotMeta{Index: i, Term: t}
+}
+
+// bytesStream streams a whole-state byte slice.
+type bytesStream struct {
+	meta raft.SnapshotMeta
+	data []byte
+}
+
+func (b *bytesStream) Meta() raft.SnapshotMeta { return b.meta }
+func (b *bytesStream) Close()                  {}
+func (b *bytesStream) Next(max int) ([]byte, bool) {
+	n := min(max, len(b.data))
+	d := b.data[:n]
+	b.data = b.data[n:]
+	return d, len(b.data) == 0
 }
 
 // memEngine is the in-memory state machine with the M6 snapshot file as
@@ -53,6 +95,36 @@ type memEngine struct {
 	fs   vfs.FS
 	dir  string
 	term uint64
+
+	recvMeta *raft.SnapshotMeta // a snapshot being received
+	recv     []byte
+}
+
+// OpenStream serialises the whole state: it is in memory anyway.
+func (e *memEngine) OpenStream() raft.SnapshotStream {
+	return &bytesStream{meta: raft.SnapshotMeta{Index: e.Applied(), Term: e.term}, data: e.MemSM.Snapshot()}
+}
+
+func (e *memEngine) BeginRestore(m raft.SnapshotMeta) error {
+	e.recvMeta, e.recv = &m, nil
+	return nil
+}
+
+func (e *memEngine) RestoreChunk(data []byte) error {
+	if e.recvMeta == nil {
+		return fmt.Errorf("snapshot chunk without BeginRestore")
+	}
+	e.recv = append(e.recv, data...)
+	return nil
+}
+
+func (e *memEngine) FinishRestore() error {
+	if e.recvMeta == nil {
+		return fmt.Errorf("FinishRestore without BeginRestore")
+	}
+	m, data := *e.recvMeta, e.recv
+	e.recvMeta, e.recv = nil, nil
+	return e.Restore(m.Term, data)
 }
 
 func openMemEngine(fs vfs.FS, dir string, maxSessions int) (*memEngine, error) {

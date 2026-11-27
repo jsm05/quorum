@@ -67,7 +67,8 @@ func (t MsgType) String() string {
 //	AppResp (success)   Index = last index the follower now matches
 //	AppResp (Reject)    RejectHint, LogTerm = where the follower's log conflicts
 //	Snap                Snapshot = one chunk of the leader's snapshot
-//	SnapResp            Index = snapshot index, RejectHint = next offset wanted,
+//	SnapResp            Index = snapshot index, RejectHint = next chunk wanted,
+//	                    Reject = that chunk arrived out of order,
 //	                    Commit = follower's commit (>= Index once installed)
 type Message struct {
 	Type       MsgType
@@ -96,24 +97,62 @@ type SnapshotMeta struct {
 	Term  uint64
 }
 
-// Snapshot is a whole snapshot: metadata plus the state machine's bytes.
+// Snapshot is the leader's latest snapshot: its metadata, and either the
+// state machine's bytes (Data) or a way to stream them (Open).
 type Snapshot struct {
 	Meta SnapshotMeta
 	Data []byte
 
-	// Lazy, if set and Data is nil, builds a snapshot when a follower
-	// first needs one: of the state as it is then, so its Meta may be
-	// newer than this one's. Leader side only; the driver uses it so that
-	// taking a checkpoint does not mean serialising the whole state.
-	Lazy func() Snapshot
+	// Open, if set, is used instead of Data: it starts a stream of the
+	// state machine as it is when called, so the stream's Meta may be newer
+	// than this one's (the log behind it is still there). The driver uses
+	// it so that a checkpoint never serialises the whole state, and a
+	// transfer never holds it all in memory (A6, M15).
+	Open func() SnapshotStream
 }
 
-// SnapshotChunk is one piece of a snapshot in transit.
+// SnapshotStream produces a snapshot in chunks, on the caller's goroutine.
+// Next returns the next chunk of at most about max bytes, and last is true
+// for the final one. The bytes are the state machine's business.
+type SnapshotStream interface {
+	Meta() SnapshotMeta
+	Next(max int) (data []byte, last bool)
+	Close()
+}
+
+// SnapshotChunk is one piece of a snapshot in transit. Seq counts chunks
+// from 0; Last marks the final one.
 type SnapshotChunk struct {
 	Index, Term uint64
-	Offset      uint64
-	Total       uint64
+	Seq         uint64
+	Last        bool
 	Data        []byte
+}
+
+// SnapshotPiece is a received chunk for the driver to feed to the state
+// machine, in order. Seq 0 starts a new snapshot (dropping any partial
+// one); the Ready that completes it also carries Ready.Snapshot.
+type SnapshotPiece struct {
+	Meta SnapshotMeta
+	Seq  uint64
+	Data []byte
+	Last bool
+}
+
+// byteStream streams a Snapshot's Data.
+type byteStream struct {
+	meta SnapshotMeta
+	data []byte
+	off  int
+}
+
+func (b *byteStream) Meta() SnapshotMeta { return b.meta }
+func (b *byteStream) Close()             {}
+func (b *byteStream) Next(max int) ([]byte, bool) {
+	end := min(b.off+max, len(b.data))
+	d := b.data[b.off:end]
+	b.off = end
+	return d, end == len(b.data)
 }
 
 // Role is what a node currently is.
@@ -133,12 +172,13 @@ func (r Role) String() string {
 // Ready is the work the caller must do after feeding Raft an event. See the
 // package doc for the order.
 type Ready struct {
-	Snapshot         *Snapshot   // follower: install this first (save it, restore the state machine)
-	HardState        *HardState  // nil if unchanged since the last Ready
-	Entries          []Entry     // new or replaced log entries to persist
-	Messages         []Message   // send after HardState and Entries are durable
-	CommittedEntries []Entry     // apply in order
-	ReadStates       []ReadState // reads confirmed by a majority: serve once applied to Index
+	SnapshotPieces   []SnapshotPiece // follower: feed these to the state machine first, in order
+	Snapshot         *Snapshot       // follower: the pieces completed this snapshot (Meta only): install it
+	HardState        *HardState      // nil if unchanged since the last Ready
+	Entries          []Entry         // new or replaced log entries to persist
+	Messages         []Message       // send after HardState and Entries are durable
+	CommittedEntries []Entry         // apply in order
+	ReadStates       []ReadState     // reads confirmed by a majority: serve once applied to Index
 }
 
 // Status is a read-only snapshot of a node, for tests and the simulator's

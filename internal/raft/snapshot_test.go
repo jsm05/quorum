@@ -75,25 +75,144 @@ func TestFollowerCatchesUpFromSnapshot(t *testing.T) {
 	}
 }
 
-// A snapshot chunk from an older snapshot, or out of order, is answered with
-// the offset the follower actually wants.
+// A snapshot chunk out of order, or of a snapshot it has not started, is
+// rejected with the chunk the follower actually wants; in-order chunks go
+// to the driver as they arrive.
 func TestOutOfOrderChunkIsRejected(t *testing.T) {
 	r := voter(2, None)
-	r.Step(Message{Type: MsgSnap, From: 2, Term: 2, Snapshot: &SnapshotChunk{Index: 10, Term: 2, Offset: 0, Total: 6, Data: []byte("abc")}})
-	response(r)
-	r.Step(Message{Type: MsgSnap, From: 2, Term: 2, Snapshot: &SnapshotChunk{Index: 10, Term: 2, Offset: 5, Total: 6, Data: []byte("f")}})
-	m, _ := response(r)
-	if m.Type != MsgSnapResp || m.RejectHint != 3 || m.Commit >= 10 {
-		t.Fatalf("reply %+v, want SnapResp asking for offset 3", m)
+	var got []byte
+	step := func(seq uint64, last bool, data string) Message {
+		r.Step(Message{Type: MsgSnap, From: 2, Term: 2, Snapshot: &SnapshotChunk{Index: 10, Term: 2, Seq: seq, Last: last, Data: []byte(data)}})
+		rd := r.Ready()
+		for _, p := range rd.SnapshotPieces {
+			got = append(got, p.Data...)
+		}
+		if rd.Snapshot != nil && (string(got) != "abcdef" || rd.Snapshot.Meta.Index != 10) {
+			t.Fatalf("Ready.Snapshot = %+v with %q, want index 10 and abcdef", rd.Snapshot, got)
+		}
+		r.Advance(rd)
+		return rd.Messages[0]
 	}
-	r.Step(Message{Type: MsgSnap, From: 2, Term: 2, Snapshot: &SnapshotChunk{Index: 10, Term: 2, Offset: 3, Total: 6, Data: []byte("def")}})
-	rd := r.Ready()
-	if rd.Snapshot == nil || string(rd.Snapshot.Data) != "abcdef" || rd.Snapshot.Meta.Index != 10 {
-		t.Fatalf("Ready.Snapshot = %+v, want the full 6 bytes at index 10", rd.Snapshot)
+	if m := step(1, false, "cd"); !m.Reject || m.RejectHint != 0 {
+		t.Fatalf("chunk 1 before chunk 0: reply %+v, want a rejection asking for 0", m)
 	}
-	r.Advance(rd)
+	if m := step(0, false, "ab"); m.Reject || m.RejectHint != 1 {
+		t.Fatalf("chunk 0: reply %+v, want an ack asking for 1", m)
+	}
+	if m := step(2, true, "ef"); !m.Reject || m.RejectHint != 1 || m.Commit >= 10 {
+		t.Fatalf("chunk 2 before 1: reply %+v, want a rejection asking for 1", m)
+	}
+	if m := step(0, false, "ab"); !m.Reject || m.RejectHint != 1 {
+		t.Fatalf("duplicate chunk 0: reply %+v, want a rejection asking for 1", m)
+	}
+	step(1, false, "cd")
+	if m := step(2, true, "ef"); m.Commit != 10 {
+		t.Fatalf("last chunk: reply %+v, want commit 10", m)
+	}
 	if st := r.Status(); st.Commit != 10 || st.Applied != 10 || st.SnapIndex != 10 {
 		t.Fatalf("after install: %+v", st)
+	}
+}
+
+// countStream is a SnapshotStream of n one-byte chunks that records how
+// many it produced and whether it was closed.
+type countStream struct {
+	meta    SnapshotMeta
+	n, made int
+	closed  *int
+}
+
+func (c *countStream) Meta() SnapshotMeta { return c.meta }
+func (c *countStream) Close()             { *c.closed++ }
+func (c *countStream) Next(int) ([]byte, bool) {
+	c.made++
+	return []byte{byte(c.made)}, c.made == c.n
+}
+
+// The leader keeps at most SnapshotWindow chunks in flight, sticks to the
+// snapshot it started with when a newer one is taken, keeps the log from
+// that snapshot on (SnapshotFloor), resends after a lost chunk without
+// starting over, and closes the stream once the follower has installed it.
+func TestSnapshotTransferWindowAndFloor(t *testing.T) {
+	tn := newNet(t, 3, func(c *Config) { c.SnapshotWindow = 4 })
+	l := tn.electLeader()
+	f := ID(1)
+	if f == l {
+		f = 2
+	}
+	tn.isolate(f)
+	for i := 0; i < 20; i++ {
+		tn.nodes[l].Propose([]byte{byte(i)})
+	}
+	tn.deliver()
+	r := tn.nodes[l]
+	st := r.Status()
+	e, _ := r.Entry(st.Applied)
+	meta := SnapshotMeta{Index: st.Applied, Term: e.Term}
+	opened, closed := 0, 0
+	var streams []*countStream
+	r.SetSnapshot(Snapshot{Meta: meta, Open: func() SnapshotStream {
+		opened++
+		s := &countStream{meta: meta, n: 40, closed: &closed}
+		streams = append(streams, s)
+		return s
+	}})
+	r.Compact(meta.Index)
+
+	// Heal, but lose every reply from the follower for a while.
+	tn.heal()
+	tn.drop = func(m Message) bool { return m.Type == MsgSnapResp }
+	for i := 0; i < 20 && opened == 0; i++ {
+		tn.tickAll(1)
+	}
+	tn.tickAll(10) // heartbeats resend the window, they do not take new chunks
+	if opened != 1 {
+		t.Fatalf("opened %d streams, want 1", opened)
+	}
+	if got := r.SnapshotFloor(); got != streams[0].meta.Index {
+		t.Fatalf("SnapshotFloor %d, want %d", got, streams[0].meta.Index)
+	}
+	if streams[0].made != 4 {
+		t.Fatalf("made %d chunks with no acks, want exactly the window (4)", streams[0].made)
+	}
+	// A newer snapshot does not restart the transfer.
+	for i := 0; i < 5; i++ {
+		r.Propose([]byte{byte(100 + i)})
+	}
+	tn.deliver()
+	st = r.Status()
+	e, _ = r.Entry(st.Applied)
+	r.SetSnapshot(Snapshot{Meta: SnapshotMeta{Index: st.Applied, Term: e.Term}, Open: func() SnapshotStream {
+		opened++
+		return &countStream{meta: SnapshotMeta{Index: st.Applied, Term: e.Term}, n: 40, closed: &closed}
+	}})
+	tn.drop = nil
+	tn.tickAll(60)
+	if opened != 1 {
+		t.Fatalf("opened %d streams, want 1: a newer snapshot or a lost reply restarted the transfer", opened)
+	}
+	if closed != 1 {
+		t.Fatalf("closed %d streams after install, want 1", closed)
+	}
+	if got := tn.snaps[f].Meta.Index; got != streams[0].meta.Index {
+		t.Fatalf("follower installed index %d, want %d", got, streams[0].meta.Index)
+	}
+	if r.SnapshotFloor() != 0 {
+		t.Fatalf("SnapshotFloor %d after the transfer, want 0", r.SnapshotFloor())
+	}
+	if tn.nodes[f].Status().Commit != r.Status().Commit {
+		t.Fatalf("follower commit %d, leader %d", tn.nodes[f].Status().Commit, r.Status().Commit)
+	}
+}
+
+// A follower that restarts in the middle of a transfer asks for chunk 0
+// again, and the leader starts over with a fresh stream.
+func TestTransferRestartsWhenFollowerForgets(t *testing.T) {
+	r := voter(2, None)
+	r.Step(Message{Type: MsgSnap, From: 2, Term: 2, Snapshot: &SnapshotChunk{Index: 10, Term: 2, Seq: 3, Data: []byte("x")}})
+	m, _ := response(r)
+	if !m.Reject || m.RejectHint != 0 {
+		t.Fatalf("reply %+v, want a rejection asking for chunk 0", m)
 	}
 }
 

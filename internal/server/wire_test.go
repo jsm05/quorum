@@ -16,7 +16,7 @@ func sampleMessages() []raft.Message {
 		{Type: raft.MsgApp, From: 1, To: 3, Term: 7, LogTerm: 6, Index: 99, Commit: 98, Context: 42,
 			Entries: []raft.Entry{{Index: 100, Term: 7, Data: []byte("hello")}, {Index: 101, Term: 7, Type: 1}}},
 		{Type: raft.MsgAppResp, From: 3, To: 1, Term: 7, Reject: true, RejectHint: 50, LogTerm: 5},
-		{Type: raft.MsgSnap, From: 1, To: 2, Term: 8, Snapshot: &raft.SnapshotChunk{Index: 500, Term: 8, Offset: 256, Total: 1024, Data: bytes.Repeat([]byte{7}, 256)}},
+		{Type: raft.MsgSnap, From: 1, To: 2, Term: 8, Snapshot: &raft.SnapshotChunk{Index: 500, Term: 8, Seq: 4, Last: true, Data: bytes.Repeat([]byte{7}, 256)}},
 		{Type: raft.MsgSnapResp, From: 2, To: 1, Term: 8, Index: 500, RejectHint: 512, Commit: 0},
 		{Type: raft.MsgPreVote, From: 0, To: raft.None, Term: 1 << 62},
 	}

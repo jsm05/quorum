@@ -174,15 +174,11 @@ func Start(cfg Config, env Env, obs Observer) (*Node, error) {
 	}
 	var snap *raft.Snapshot
 	if meta.Index > 0 {
-		if cfg.LazySnapshot {
-			snap = &raft.Snapshot{Meta: meta, Lazy: lazySnapshot(sm)}
-		} else {
-			data, err := sm.Snapshot()
-			if err != nil {
-				return nil, fmt.Errorf("node %d: snapshot at start: %w", cfg.ID, err)
-			}
-			snap = &raft.Snapshot{Meta: meta, Data: data}
+		s, err := localSnapshot(cfg, sm, meta)
+		if err != nil {
+			return nil, fmt.Errorf("node %d: snapshot at start: %w", cfg.ID, err)
 		}
+		snap = &s
 	}
 	w, rp, err := wal.Open(env.FS(), cfg.Dir, cfg.WAL)
 	if err != nil {
@@ -320,8 +316,14 @@ func (n *Node) drain() {
 		if n.cfg.SendBeforeFsync {
 			rd = n.sendReplication(rd)
 		}
+		for _, p := range rd.SnapshotPieces {
+			if err := n.receivePiece(p); err != nil {
+				n.die(err)
+				return
+			}
+		}
 		if rd.Snapshot != nil {
-			if err := n.install(*rd.Snapshot); err != nil {
+			if err := n.install(rd.Snapshot.Meta); err != nil {
 				n.die(err)
 				return
 			}
@@ -370,15 +372,9 @@ func (n *Node) maybeSnapshot() error {
 	if err := n.sm.Checkpoint(); err != nil {
 		return err
 	}
-	snap := raft.Snapshot{Meta: raft.SnapshotMeta{Index: idx, Term: n.sm.AppliedTerm()}}
-	if n.cfg.LazySnapshot {
-		snap.Lazy = lazySnapshot(n.sm)
-	} else {
-		data, err := n.sm.Snapshot()
-		if err != nil {
-			return err
-		}
-		snap.Data = data
+	snap, err := localSnapshot(n.cfg, n.sm, raft.SnapshotMeta{Index: idx, Term: n.sm.AppliedTerm()})
+	if err != nil {
+		return err
 	}
 	if err := n.rewriteWAL(idx); err != nil {
 		return err
@@ -387,48 +383,74 @@ func (n *Node) maybeSnapshot() error {
 	n.snapIndex = idx
 	n.raft.SetSnapshot(snap)
 	if idx > n.cfg.TrailingEntries {
-		n.raft.Compact(max(idx-n.cfg.TrailingEntries, st.SnapIndex))
+		to := max(idx-n.cfg.TrailingEntries, st.SnapIndex)
+		// Keep the log from any snapshot still being sent: that follower
+		// continues from the log after it (M15).
+		if floor := n.raft.SnapshotFloor(); floor > 0 {
+			to = min(to, floor)
+		}
+		if to > st.SnapIndex {
+			n.raft.Compact(to)
+		}
 	}
 	return nil
 }
 
-// lazySnapshot returns a function that serialises the state machine as it
-// is when called, with its applied index and term as the snapshot point.
-// The log behind that point is still there (it is applied, so at or after
-// any checkpoint the log was cut at), so a follower can continue from it.
-func lazySnapshot(sm StateMachine) func() raft.Snapshot {
-	return func() raft.Snapshot {
-		data, err := sm.Snapshot()
-		if err != nil {
-			panic(fmt.Sprintf("node: serialise snapshot: %v", err)) // the engine is broken; nothing sensible to send
-		}
-		return raft.Snapshot{Meta: raft.SnapshotMeta{Index: sm.Applied(), Term: sm.AppliedTerm()}, Data: data}
+// localSnapshot is what Raft sends followers that fell behind the log.
+// With LazySnapshot (A6) it is a stream opened when a follower needs it,
+// of the state as it is then (its point may be newer than meta; the log
+// behind it is still there); otherwise the state serialised now.
+func localSnapshot(cfg Config, sm StateMachine, meta raft.SnapshotMeta) (raft.Snapshot, error) {
+	if cfg.LazySnapshot {
+		return raft.Snapshot{Meta: meta, Open: sm.OpenStream}, nil
 	}
+	data, err := sm.Snapshot()
+	if err != nil {
+		return raft.Snapshot{}, err
+	}
+	return raft.Snapshot{Meta: meta, Data: data}, nil
+}
+
+// receivePiece feeds one received snapshot chunk to the state machine.
+func (n *Node) receivePiece(p raft.SnapshotPiece) error {
+	if p.Seq == 0 {
+		if err := n.sm.BeginRestore(p.Meta); err != nil {
+			return fmt.Errorf("snapshot %d: %w", p.Meta.Index, err)
+		}
+	}
+	if err := n.sm.RestoreChunk(p.Data); err != nil {
+		return fmt.Errorf("snapshot %d chunk %d: %w", p.Meta.Index, p.Seq, err)
+	}
+	return nil
 }
 
 // install restores the state machine from a snapshot received from the
 // leader. The state machine makes the new state durable before Restore
 // returns, and only then is the WAL cut, so a crash in between leaves
 // either the old state or the new one (Start reconciles the log).
-func (n *Node) install(snap raft.Snapshot) error {
-	if err := n.sm.Restore(snap.Meta.Term, snap.Data); err != nil {
-		return fmt.Errorf("install snapshot %d: %w", snap.Meta.Index, err)
+func (n *Node) install(meta raft.SnapshotMeta) error {
+	if err := n.sm.FinishRestore(); err != nil {
+		return fmt.Errorf("install snapshot %d: %w", meta.Index, err)
 	}
-	if got := n.sm.Applied(); got != snap.Meta.Index {
-		return fmt.Errorf("install snapshot %d: state machine is at %d", snap.Meta.Index, got)
+	if got := n.sm.Applied(); got != meta.Index {
+		return fmt.Errorf("install snapshot %d: state machine is at %d", meta.Index, got)
 	}
 	if n.obs != nil {
-		n.obs.Restored(n.cfg.ID, snap.Meta.Index, n.sm.Hash(), true)
+		n.obs.Restored(n.cfg.ID, meta.Index, n.sm.Hash(), true)
 	}
-	if err := n.rewriteWAL(snap.Meta.Index); err != nil {
+	if err := n.rewriteWAL(meta.Index); err != nil {
 		return err
 	}
-	n.snapIndex = snap.Meta.Index
-	n.applied = snap.Meta.Index
+	n.snapIndex = meta.Index
+	n.applied = meta.Index
+	snap, err := localSnapshot(n.cfg, n.sm, meta)
+	if err != nil {
+		return err
+	}
 	n.raft.SetSnapshot(snap)
 	// Proposals at indexes the snapshot covers will never be applied here.
 	for _, idx := range sortedWaiters(n.waiters) {
-		if idx <= snap.Meta.Index {
+		if idx <= meta.Index {
 			w := n.waiters[idx]
 			delete(n.waiters, idx)
 			w.done(kv.Result{}, ErrProposalLost)

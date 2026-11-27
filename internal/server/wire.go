@@ -56,7 +56,11 @@ func EncodeMessage(m raft.Message) []byte {
 	}
 	if s := m.Snapshot; s != nil {
 		b = append(b, 1)
-		for _, v := range []uint64{s.Index, s.Term, s.Offset, s.Total} {
+		last := uint64(0)
+		if s.Last {
+			last = 1
+		}
+		for _, v := range []uint64{s.Index, s.Term, s.Seq, last} {
 			b = binary.AppendUvarint(b, v)
 		}
 		b = binary.AppendUvarint(b, uint64(len(s.Data)))
@@ -164,7 +168,12 @@ func DecodeMessage(b []byte) (raft.Message, error) {
 	}
 	if d.flag() {
 		s := &raft.SnapshotChunk{}
-		s.Index, s.Term, s.Offset, s.Total = d.uvarint(), d.uvarint(), d.uvarint(), d.uvarint()
+		var last uint64
+		s.Index, s.Term, s.Seq, last = d.uvarint(), d.uvarint(), d.uvarint(), d.uvarint()
+		if last > 1 {
+			d.bad = true
+		}
+		s.Last = last == 1
 		s.Data = d.bytes()
 		m.Snapshot = s
 	}

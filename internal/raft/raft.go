@@ -22,6 +22,7 @@ type Config struct {
 	MaxEntriesPerMsg int // entries per AppendEntries [256]
 	MaxInflight      int // entries sent but not yet acknowledged, per follower [4096]
 	SnapshotChunk    int // bytes per InstallSnapshot message [64 KiB]
+	SnapshotWindow   int // chunks sent but not yet acknowledged, per follower [8]
 }
 
 // progress is the leader's view of one follower.
@@ -38,7 +39,17 @@ type progress struct {
 	stallMatch uint64 // replicate: match at the last heartbeat, to spot lost messages
 	sentCommit uint64 // highest commit index this follower has been told it can use
 	snapIndex  uint64 // snapshot: which snapshot is being sent
-	snapOffset uint64 // snapshot: next byte to send
+
+	// Snapshot transfer (M15): chunks come from stream; win holds the ones
+	// sent and not yet acknowledged, the first being chunk sbase. snext is
+	// the next chunk to take from the stream, sdone that the stream ended.
+	stream    SnapshotStream
+	win       [][]byte
+	sbase     uint64
+	snext     uint64
+	sdone     bool
+	sprogress bool   // a chunk was acknowledged since the last heartbeat
+	goBack    uint64 // 1 + the chunk last resent after a rejection, to resend once per gap
 }
 
 type progressState uint8
@@ -78,6 +89,7 @@ type Raft struct {
 	maxEntries  int
 	maxInflight int
 	chunkSize   int
+	window      int
 
 	checkQuorum  bool
 	active       map[ID]bool         // leader: peers heard from since the last quorum check
@@ -85,9 +97,10 @@ type Raft struct {
 	pendingReads []uint64            // leader: reads waiting for its first commit in this term
 	readStates   []ReadState         // confirmed reads, handed out by Ready
 
-	snap      *Snapshot // latest local snapshot, sent to followers that fell behind it
-	recv      *recvSnap // follower: snapshot chunks received so far
-	toInstall *Snapshot // follower: a complete snapshot for the driver to install
+	snap      *Snapshot       // latest local snapshot, sent to followers that fell behind it
+	recv      *recvSnap       // follower: the snapshot being received
+	pieces    []SnapshotPiece // follower: received chunks for the driver
+	toInstall *Snapshot       // follower: a complete snapshot for the driver to install
 
 	electionTicks     int
 	heartbeatTicks    int
@@ -106,11 +119,11 @@ type readReq struct {
 	acks  map[ID]bool
 }
 
-// recvSnap is a snapshot being received chunk by chunk.
+// recvSnap is a snapshot being received chunk by chunk. The chunks
+// themselves go to the driver as they arrive; only the position is kept.
 type recvSnap struct {
-	meta  SnapshotMeta
-	total uint64
-	data  []byte
+	meta SnapshotMeta
+	next uint64 // next chunk wanted
 }
 
 // New returns a node restored from its persisted hard state, the snapshot
@@ -134,7 +147,11 @@ func New(cfg Config, hs HardState, snap SnapshotMeta, entries []Entry) *Raft {
 		maxEntries:     cfg.MaxEntriesPerMsg,
 		maxInflight:    cfg.MaxInflight,
 		chunkSize:      cfg.SnapshotChunk,
+		window:         cfg.SnapshotWindow,
 		checkQuorum:    cfg.CheckQuorum,
+	}
+	if r.window <= 0 {
+		r.window = 8
 	}
 	if r.chunkSize <= 0 {
 		r.chunkSize = 64 << 10
@@ -188,6 +205,7 @@ func (r *Raft) dropReads() {
 
 func (r *Raft) becomeFollower(term uint64, lead ID) {
 	r.dropReads()
+	r.closeStreams()
 	if term > r.term {
 		r.term = term
 		r.vote = None
@@ -198,6 +216,7 @@ func (r *Raft) becomeFollower(term uint64, lead ID) {
 }
 
 func (r *Raft) becomePreCandidate() {
+	r.closeStreams()
 	// A pre-candidate does not touch its term or vote: if it cannot win,
 	// nothing about the cluster changes (thesis 9.6).
 	r.role = PreCandidate
@@ -230,6 +249,7 @@ func (r *Raft) becomeLeader() {
 }
 
 func (r *Raft) resetProgress() {
+	r.closeStreams()
 	r.prs = map[ID]*progress{}
 	for _, p := range r.peers {
 		r.prs[p] = &progress{next: r.log.lastIndex() + 1}
@@ -512,32 +532,73 @@ func (r *Raft) sendCommit(to ID, pr *progress) {
 }
 
 // ---- Snapshots: leader side ----
+//
+// A transfer streams chunks from a SnapshotStream, up to window chunks
+// ahead of what the follower acknowledged, and keeps the unacknowledged
+// ones to resend. It sticks to the snapshot it started with even if the
+// driver takes newer ones meanwhile, and the driver keeps the log from
+// that snapshot's index on (SnapshotFloor), so the follower can continue
+// from the log once it has installed it.
 
 func (r *Raft) startSnapshot(to ID, pr *progress) {
 	if r.snap == nil {
 		panic("raft: log compacted without a snapshot to send")
 	}
-	r.materializeSnapshot()
+	r.closeStream(pr)
+	if r.snap.Open != nil {
+		pr.stream = r.snap.Open()
+	} else {
+		pr.stream = &byteStream{meta: r.snap.Meta, data: r.snap.Data}
+	}
 	pr.state = sendingSnapshot
-	pr.snapIndex = r.snap.Meta.Index
-	pr.snapOffset = 0
-	r.sendSnapChunk(to, pr)
+	pr.snapIndex = pr.stream.Meta().Index
+	pr.win, pr.sbase, pr.snext, pr.sdone = nil, 0, 0, false
+	pr.sprogress, pr.goBack = true, 0
+	r.fillWindow(to, pr)
 }
 
-// sendSnapChunk sends the chunk at pr.snapOffset. If a newer snapshot was
-// taken meanwhile, the transfer starts over with it.
-func (r *Raft) sendSnapChunk(to ID, pr *progress) {
-	r.materializeSnapshot()
-	if pr.snapIndex != r.snap.Meta.Index {
-		pr.snapIndex, pr.snapOffset = r.snap.Meta.Index, 0
+// fillWindow takes chunks from the stream and sends them until window
+// chunks are unacknowledged or the stream has ended.
+func (r *Raft) fillWindow(to ID, pr *progress) {
+	for len(pr.win) < r.window && !pr.sdone {
+		data, last := pr.stream.Next(r.chunkSize)
+		pr.win = append(pr.win, data)
+		pr.sdone = last
+		r.sendChunk(to, pr, pr.snext, data, last)
+		pr.snext++
 	}
-	data := r.snap.Data
-	end := min(pr.snapOffset+uint64(r.chunkSize), uint64(len(data)))
+}
+
+// resendWindow sends every unacknowledged chunk again.
+func (r *Raft) resendWindow(to ID, pr *progress) {
+	for i, data := range pr.win {
+		seq := pr.sbase + uint64(i)
+		r.sendChunk(to, pr, seq, data, pr.sdone && seq == pr.snext-1)
+	}
+}
+
+func (r *Raft) sendChunk(to ID, pr *progress, seq uint64, data []byte, last bool) {
+	m := pr.stream.Meta()
 	r.send(Message{Type: MsgSnap, To: to, Snapshot: &SnapshotChunk{
-		Index: r.snap.Meta.Index, Term: r.snap.Meta.Term,
-		Offset: pr.snapOffset, Total: uint64(len(data)),
-		Data: append([]byte(nil), data[pr.snapOffset:end]...),
+		Index: m.Index, Term: m.Term, Seq: seq, Last: last, Data: data,
 	}})
+}
+
+func (r *Raft) closeStream(pr *progress) {
+	if pr.stream != nil {
+		pr.stream.Close()
+		pr.stream, pr.win = nil, nil
+	}
+}
+
+// closeStreams ends every transfer, in peer order (closing can delete
+// files, and the simulator needs the same order every run).
+func (r *Raft) closeStreams() {
+	for _, p := range r.peers {
+		if pr := r.prs[p]; pr != nil {
+			r.closeStream(pr)
+		}
+	}
 }
 
 func (r *Raft) handleSnapResponse(m Message) {
@@ -547,6 +608,7 @@ func (r *Raft) handleSnapResponse(m Message) {
 	}
 	if m.Index > 0 && m.Commit >= m.Index {
 		// Installed (or it already had everything up to there).
+		r.closeStream(pr)
 		pr.match = max(pr.match, m.Index)
 		pr.next = pr.match + 1
 		pr.state = probe
@@ -555,27 +617,48 @@ func (r *Raft) handleSnapResponse(m Message) {
 		r.sendAppends(m.From)
 		return
 	}
-	if pr.state != sendingSnapshot {
+	if pr.state != sendingSnapshot || m.Index != pr.snapIndex {
+		return // about a transfer we are no longer doing
+	}
+	want := m.RejectHint
+	if want < pr.sbase {
+		// It lost what it had (a restart): start again, from a fresh stream.
+		r.startSnapshot(m.From, pr)
 		return
 	}
-	if m.Index == r.snap.Meta.Index {
-		pr.snapOffset = m.RejectHint // the next byte it wants
-	} else {
-		pr.snapIndex, pr.snapOffset = r.snap.Meta.Index, 0
+	if want > pr.snext {
+		return // cannot happen: it acknowledged a chunk we never sent
 	}
-	r.sendSnapChunk(m.From, pr)
+	if n := want - pr.sbase; n > 0 {
+		pr.win = pr.win[n:]
+		pr.sbase = want
+		pr.sprogress = true
+	}
+	if m.Reject && pr.goBack != want+1 {
+		// A chunk before this one's successor went missing: go back to the
+		// first one it wants, once per gap (the other chunks in flight will
+		// be rejected too).
+		pr.goBack = want + 1
+		r.resendWindow(m.From, pr)
+	}
+	r.fillWindow(m.From, pr)
 }
 
-// materializeSnapshot builds a lazy snapshot's data on first use.
-func (r *Raft) materializeSnapshot() {
-	if r.snap.Data != nil || r.snap.Lazy == nil {
-		return
+// SnapshotFloor returns the lowest snapshot index being sent to any
+// follower, or 0 if none is. The driver must not cut the log past it: the
+// follower continues from the log after that index once installed.
+func (r *Raft) SnapshotFloor() uint64 {
+	if r.role != Leader {
+		return 0
 	}
-	s := r.snap.Lazy()
-	if s.Meta.Index < r.snap.Meta.Index {
-		panic("raft: lazy snapshot older than the one it replaces")
+	var floor uint64
+	for _, p := range r.peers {
+		pr := r.prs[p]
+		if pr != nil && pr.state == sendingSnapshot && (floor == 0 || pr.snapIndex < floor) {
+			floor = pr.snapIndex
+		}
 	}
-	r.snap = &s
+	return floor
 }
 
 // SetSnapshot records the latest local snapshot. The leader sends it to
@@ -596,8 +679,9 @@ func (r *Raft) Compact(index uint64) {
 
 // ---- Snapshots: follower side ----
 
-// handleSnapshot assembles snapshot chunks from the leader. Out-of-order or
-// duplicate chunks are answered with the offset it actually wants.
+// handleSnapshot passes snapshot chunks to the driver in order and says
+// which chunk it wants next. Out-of-order or duplicate chunks are answered
+// with a rejection naming the chunk it actually wants.
 func (r *Raft) handleSnapshot(m Message) {
 	ch := m.Snapshot
 	resp := Message{Type: MsgSnapResp, To: m.From, Index: ch.Index}
@@ -606,33 +690,35 @@ func (r *Raft) handleSnapshot(m Message) {
 		r.send(resp)
 		return
 	}
-	if ch.Offset == 0 {
-		r.recv = &recvSnap{meta: SnapshotMeta{Index: ch.Index, Term: ch.Term}, total: ch.Total}
-	}
-	if r.recv == nil || r.recv.meta.Index != ch.Index || ch.Offset != uint64(len(r.recv.data)) {
-		if r.recv != nil && r.recv.meta.Index == ch.Index {
-			resp.RejectHint = uint64(len(r.recv.data))
+	if r.recv == nil || r.recv.meta.Index != ch.Index {
+		if ch.Seq != 0 {
+			resp.Reject, resp.RejectHint, resp.Commit = true, 0, r.commit
+			r.send(resp)
+			return
 		}
-		resp.Commit = r.commit
+		r.recv = &recvSnap{meta: SnapshotMeta{Index: ch.Index, Term: ch.Term}}
+	}
+	if ch.Seq != r.recv.next {
+		resp.Reject, resp.RejectHint, resp.Commit = true, r.recv.next, r.commit
 		r.send(resp)
 		return
 	}
-	r.recv.data = append(r.recv.data, ch.Data...)
-	if uint64(len(r.recv.data)) < r.recv.total {
-		resp.RejectHint = uint64(len(r.recv.data))
-		resp.Commit = r.commit
+	r.pieces = append(r.pieces, SnapshotPiece{Meta: r.recv.meta, Seq: ch.Seq, Data: ch.Data, Last: ch.Last})
+	r.recv.next++
+	if !ch.Last {
+		resp.RejectHint, resp.Commit = r.recv.next, r.commit
 		r.send(resp)
 		return
 	}
 	// Complete. Everything the snapshot covers is committed, so the log is
 	// replaced; the leader resends whatever comes after.
-	s := Snapshot{Meta: r.recv.meta, Data: r.recv.data}
+	meta := r.recv.meta
 	r.recv = nil
-	r.log.reset(s.Meta.Index, s.Meta.Term)
-	r.commit, r.applied, r.stabled = s.Meta.Index, s.Meta.Index, s.Meta.Index
-	r.toInstall = &s
+	r.log.reset(meta.Index, meta.Term)
+	r.commit, r.applied, r.stabled = meta.Index, meta.Index, meta.Index
+	r.toInstall = &Snapshot{Meta: meta}
 	resp.Commit = r.commit
-	r.send(resp) // goes out after the driver has saved the snapshot
+	r.send(resp) // goes out after the driver has installed the snapshot
 }
 
 // heartbeat runs every HeartbeatTicks on the leader.
@@ -651,7 +737,13 @@ func (r *Raft) heartbeat() {
 			pr.stallMatch = pr.match
 			r.sendCommit(p, pr)
 		} else if pr.state == sendingSnapshot {
-			r.sendSnapChunk(p, pr) // resend, in case the last chunk was lost
+			// No acknowledgement since the last heartbeat: assume the
+			// window was lost and resend it. One copy, not a new transfer.
+			if !pr.sprogress {
+				pr.goBack = 0
+				r.resendWindow(p, pr)
+			}
+			pr.sprogress = false
 			continue
 		} else {
 			pr.probeSent = false // allow another probe
@@ -672,6 +764,9 @@ func (r *Raft) handleAppendResponse(m Message) {
 	if m.Reject {
 		if m.Index <= pr.match {
 			return // stale: we already know they have more than this
+		}
+		if pr.state == sendingSnapshot {
+			return // late replies to earlier probes: the transfer answers them
 		}
 		// Thesis 5.3: jump back a whole term at a time, not one entry.
 		next := m.RejectHint
@@ -869,14 +964,15 @@ func (r *Raft) appendEntries(ents []Entry) {
 
 // HasReady reports whether Ready would return anything.
 func (r *Raft) HasReady() bool {
-	return r.toInstall != nil || len(r.msgs) > 0 || len(r.readStates) > 0 || r.hardState() != r.prevHS ||
+	return r.toInstall != nil || len(r.pieces) > 0 || len(r.msgs) > 0 || len(r.readStates) > 0 || r.hardState() != r.prevHS ||
 		r.log.lastIndex() > r.stabled || min(r.commit, r.stabled) > r.applied
 }
 
 // Ready returns the work to do. The caller must persist HardState and
 // Entries before sending Messages, then call Advance.
 func (r *Raft) Ready() Ready {
-	rd := Ready{Messages: r.msgs, Snapshot: r.toInstall, ReadStates: r.readStates}
+	rd := Ready{SnapshotPieces: r.pieces, Messages: r.msgs, Snapshot: r.toInstall, ReadStates: r.readStates}
+	r.pieces = nil
 	r.msgs = nil
 	r.readStates = nil
 	if hs := r.hardState(); hs != r.prevHS {

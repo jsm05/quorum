@@ -18,6 +18,7 @@ type testNet struct {
 	logs    map[ID][]Entry
 	applied map[ID][]Entry
 	snaps   map[ID]Snapshot // last snapshot installed on each node
+	recv    map[ID][]byte   // snapshot chunks received so far, per node
 	rs      map[ID][]ReadState
 	cfgFn   func(*Config)
 	drop    func(Message) bool // if set, messages it returns true for are lost
@@ -37,7 +38,7 @@ func newNetWithLogs(t *testing.T, n int, cfgFn func(*Config), logs map[ID][]uint
 	tn := &testNet{
 		t: t, nodes: map[ID]*Raft{}, cut: map[[2]ID]bool{},
 		hs: map[ID]HardState{}, logs: map[ID][]Entry{}, applied: map[ID][]Entry{}, snaps: map[ID]Snapshot{},
-		rs:    map[ID][]ReadState{},
+		recv: map[ID][]byte{}, rs: map[ID][]ReadState{},
 		cfgFn: cfgFn,
 	}
 	for i := 1; i <= n; i++ {
@@ -112,8 +113,15 @@ func (tn *testNet) config(id ID) Config {
 // persist applies a Ready to the fake disk, the way the WAL replay will:
 // an entry at index i replaces index i and everything after it.
 func (tn *testNet) persist(id ID, rd Ready) {
+	for _, p := range rd.SnapshotPieces {
+		if p.Seq == 0 {
+			tn.recv[id] = nil
+		}
+		tn.recv[id] = append(tn.recv[id], p.Data...)
+	}
 	if rd.Snapshot != nil {
-		tn.snaps[id] = *rd.Snapshot
+		tn.snaps[id] = Snapshot{Meta: rd.Snapshot.Meta, Data: tn.recv[id]}
+		tn.recv[id] = nil
 		tn.logs[id] = nil
 	}
 	if rd.HardState != nil {

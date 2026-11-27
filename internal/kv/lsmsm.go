@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jsm05/quorum/internal/bugs"
 	"github.com/jsm05/quorum/internal/lsm"
 	"github.com/jsm05/quorum/internal/vfs"
 )
@@ -51,6 +52,7 @@ type LsmSM struct {
 	term   uint64     // term of the entry at the applied index
 	batch  *lsm.Batch // writes of the command being applied
 	err    error      // the engine failed; the node must stop
+	rs     *restoring // a snapshot being received chunk by chunk
 }
 
 var metaKey = []byte{0x00}
@@ -506,9 +508,208 @@ func (s *LsmSM) Restore(term uint64, data []byte) error {
 	return s.removeOtherEngines()
 }
 
+// ---- Streamed snapshots (M15) ----
+//
+// A stream reads a pinned engine iterator a chunk at a time and sends the
+// raw engine records (sessions, then items), so neither side ever holds
+// the whole state: the leader reads about one chunk per call, and the
+// follower writes each chunk straight into a new engine directory, which
+// Restore's pointer switch makes current at the end.
+//
+// Chunk format: the first chunk starts with streamMagic; then records of
+// | key length uvarint | key | value length uvarint | value |. A chunk that
+// starts with '{' instead is the whole-state JSON format (MemSM.Snapshot,
+// LsmSM.Snapshot), which is still accepted.
+
+const streamMagic = 'R'
+
+// Stream is a snapshot pinned at one applied index, read in chunks.
+type Stream struct {
+	it          *lsm.Iterator
+	index, term uint64
+	started     bool
+}
+
+// OpenStream pins the current state. Close it when done.
+func (s *LsmSM) OpenStream() *Stream {
+	return &Stream{it: s.db.NewIterator(), index: s.applied, term: s.term}
+}
+
+// Point returns the applied index and term the stream was pinned at.
+func (st *Stream) Point() (index, term uint64) { return st.index, st.term }
+
+// Next returns the next chunk of about max bytes (a record is never split)
+// and whether it is the last. A read error means the engine is broken and
+// there is nothing sensible to send, so it panics, like a failed fsync.
+func (st *Stream) Next(max int) ([]byte, bool) {
+	var b []byte
+	it := st.it
+	if !st.started {
+		st.started = true
+		b = append(b, streamMagic)
+		it.SeekGE([]byte{prefixSession}) // past the meta record
+	}
+	for it.Valid() && len(b) < max {
+		k, v := it.Key(), it.Value()
+		if k[0] == prefixSession && bugs.On(bugs.B11) { // B11: leave the sessions out
+			it.Next()
+			continue
+		}
+		b = binary.AppendUvarint(b, uint64(len(k)))
+		b = append(b, k...)
+		b = binary.AppendUvarint(b, uint64(len(v)))
+		b = append(b, v...)
+		it.Next()
+	}
+	if err := it.Err(); err != nil {
+		panic(fmt.Sprintf("kv: snapshot stream: %v", err))
+	}
+	return b, !it.Valid()
+}
+
+// Close releases the pinned tables.
+func (st *Stream) Close() { st.it.Close() }
+
+// restoring is a snapshot being received.
+type restoring struct {
+	index, term uint64
+	started     bool
+	raw         bool
+	json        []byte     // whole-state JSON, if that is what arrives
+	db          *lsm.DB    // raw: the new engine being filled
+	num         uint64     // raw: its number
+	b           *lsm.Batch // raw: records not yet written
+}
+
+// BeginRestore starts receiving a snapshot of the state at index (in term),
+// dropping any partial one.
+func (s *LsmSM) BeginRestore(index, term uint64) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.abortRestore()
+	s.rs = &restoring{index: index, term: term}
+	return nil
+}
+
+// RestoreChunk takes the next chunk of the snapshot being received. On an
+// error the partial snapshot is dropped.
+func (s *LsmSM) RestoreChunk(data []byte) error {
+	err := s.restoreChunk(data)
+	if err != nil {
+		s.abortRestore()
+	}
+	return err
+}
+
+func (s *LsmSM) restoreChunk(data []byte) error {
+	rs := s.rs
+	if rs == nil {
+		return errors.New("kv: snapshot chunk without BeginRestore")
+	}
+	if !rs.started {
+		rs.started = true
+		if len(data) > 0 && data[0] == streamMagic {
+			rs.raw, data = true, data[1:]
+			rs.num = s.engine + 1
+			dir := path.Join(s.dir, engineName(rs.num))
+			if err := removeTree(s.fs, dir); err != nil {
+				return err
+			}
+			db, err := lsm.Open(s.fs, dir, s.opts)
+			if err != nil {
+				return err
+			}
+			rs.db, rs.b = db, &lsm.Batch{}
+		}
+	}
+	if !rs.raw {
+		rs.json = append(rs.json, data...)
+		return nil
+	}
+	for len(data) > 0 {
+		k, rest, ok := cutField(data)
+		if !ok {
+			return errors.New("kv: bad snapshot record")
+		}
+		v, rest, ok := cutField(rest)
+		if !ok {
+			return errors.New("kv: bad snapshot record")
+		}
+		rs.b.Put(k, v)
+		data = rest
+		if rs.b.Len() >= 256 {
+			if err := applyBatch(rs.db, rs.b); err != nil {
+				return err
+			}
+			rs.b = &lsm.Batch{}
+		}
+	}
+	return nil
+}
+
+// cutField splits a length-prefixed field off the front of b.
+func cutField(b []byte) (field, rest []byte, ok bool) {
+	n, w := binary.Uvarint(b)
+	if w <= 0 || uint64(len(b)-w) < n {
+		return nil, nil, false
+	}
+	return b[w : w+int(n)], b[w+int(n):], true
+}
+
+// FinishRestore makes the received snapshot the state, durably: the same
+// switch as Restore (fsync the new engine, then the ENGINE pointer).
+func (s *LsmSM) FinishRestore() error {
+	rs := s.rs
+	s.rs = nil
+	if rs == nil {
+		return errors.New("kv: FinishRestore without BeginRestore")
+	}
+	if !rs.raw {
+		return s.Restore(rs.term, rs.json)
+	}
+	rs.b.Put(metaKey, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, rs.index), rs.term))
+	fail := func(err error) error {
+		rs.db.Close()
+		return err
+	}
+	if err := applyBatch(rs.db, rs.b); err != nil {
+		return fail(err)
+	}
+	if err := durable(rs.db, s.opts); err != nil {
+		return fail(err)
+	}
+	if err := s.writePointer(rs.num); err != nil {
+		return fail(err)
+	}
+	// The switch is durable: the new engine is the state machine now.
+	old := s.db
+	s.db, s.engine = rs.db, rs.num
+	if err := s.load(); err != nil {
+		return err
+	}
+	if s.applied != rs.index {
+		return fmt.Errorf("kv: restored engine is at %d, want %d", s.applied, rs.index)
+	}
+	if err := old.Close(); err != nil && !errors.Is(err, lsm.ErrClosed) {
+		return err
+	}
+	return s.removeOtherEngines()
+}
+
+// abortRestore drops a partly received snapshot. Its directory is removed
+// by the next restore or the next open.
+func (s *LsmSM) abortRestore() {
+	if s.rs != nil && s.rs.db != nil {
+		s.rs.db.Close()
+	}
+	s.rs = nil
+}
+
 // Close closes the engine. Without an engine WAL it flushes first, so a
 // clean shutdown keeps everything applied (a crash relies on Raft's log).
 func (s *LsmSM) Close() error {
+	s.abortRestore()
 	var err error
 	if s.opts.DisableWAL && s.err == nil {
 		err = s.db.Flush()
