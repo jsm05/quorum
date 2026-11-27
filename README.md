@@ -260,7 +260,7 @@ results/        raw output behind every number in this file
 
 At my fintech internship I fixed a race by collapsing a two-step update into one conditional DynamoDB write. It worked because DynamoDB promises that a conditional write on one item is atomic and linearizable. I wanted to know what it takes to keep that promise, so I built the part underneath it and then spent most of the effort trying to break it.
 
-What surprised me most was that the biggest speedups came from reading a CPU profile, not from the optimisations I had planned, and that a benchmark, not the fault suite, found the last two bugs. Next time I would still build the checker first, and I would put a large-state test in the simulator from day one.
+I expected the hard part to be Raft, but most of my time went into making sure I'd notice when I got something wrong, and my own tests kept catching bugs in code I was sure was finished, including three in my fix for another bug. It changed what "done" means to me: not that it works, but that I tried hard to break it and couldn't.
 
 ## Limitations
 
