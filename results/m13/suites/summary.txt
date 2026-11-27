@@ -4,3 +4,4 @@ A3 @ 0e1a7a3: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 1, ops 16620248,
 A5 @ fa640cb: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16621758, median wall 217.0 ms; planted bugs caught 15/15 (test exit 0)
 A6 @ db5d90f: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16621548, median wall 220.0 ms; planted bugs caught 15/15 (test exit 0)
 restore-fix @ afd17d5: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16621548, median wall 214.0 ms; planted bugs caught 15/15 (test exit 0, rerun on f90e83a after an environment restart: same system code, only bench and docs changed)
+M15 @ 2866091: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16619611, median wall 290.0 ms; planted bugs caught 15/15 (test exit 0)
