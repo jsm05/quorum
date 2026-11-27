@@ -398,6 +398,7 @@ func recovery(args []string, stdout io.Writer) error {
 	extra := fs.String("flags", "", "extra quorumd flags")
 	bin := fs.String("bin", "", "prebuilt quorumd")
 	out := fs.String("out", "", "write the JSON result here")
+	keep := fs.Bool("keep", false, "keep the data directories and node logs")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -405,7 +406,11 @@ func recovery(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	if *keep {
+		fmt.Fprintf(stdout, "keeping %s\n", work)
+	} else {
+		defer os.RemoveAll(work)
+	}
 	rig, err := bench.CaptureRig(work)
 	if err != nil {
 		return err
