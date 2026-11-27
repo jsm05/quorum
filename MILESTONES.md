@@ -604,6 +604,23 @@ go version    # go1.24.x is installed
 
 ---
 
+## M15. Snapshot streaming (after v1.0.0)
+
+**Goal.** Fix the open bug from M13: past a few hundred MB, a follower that fell behind the log never caught up and the leader stalled building snapshots.
+
+**Build**
+- A node-level test that reproduces the cascade before any fix.
+- Windowed, named snapshot transfers; a transfer keeps its snapshot; the log is kept past any snapshot in flight.
+- LsmSM streams raw records from a pinned iterator; the follower writes them into a new engine as they arrive.
+- The simulator uses tiny chunks so random faults exercise the transfer.
+
+**Done when**
+- [x] The reproduction test passes (it failed on v1.0.0).
+- [x] 10,000 seeds and 15 of 15 planted bugs on the commit that ships it.
+- [x] W3 runs with the 300,000-item preload EVAL 5.2 asks for, and recovery and snapshot transfer are measured at 1 GB.
+
+---
+
 ## Stretch goals (only after M14)
 
 | # | Idea | Why it is interesting |
