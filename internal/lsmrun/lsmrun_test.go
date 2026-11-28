@@ -67,7 +67,13 @@ func TestWriteStall(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("writer still stalled after maintenance resumed")
 	}
+	// The writer's last flush can fill L0 to the limit again just as it
+	// finishes; background compaction then brings it back down. Wait for
+	// that instead of reading L0 at one instant (flaky in CI, 28 Nov 2026).
 	m := s.Metrics()
+	for deadline := time.Now().Add(5 * time.Second); m.FilesPerLevel[0] >= opts().L0StopWrites && time.Now().Before(deadline); m = s.Metrics() {
+		time.Sleep(time.Millisecond)
+	}
 	if m.Compactions == 0 || m.FilesPerLevel[0] >= opts().L0StopWrites {
 		t.Fatalf("after the stall: %d compactions, %d L0 tables", m.Compactions, m.FilesPerLevel[0])
 	}
