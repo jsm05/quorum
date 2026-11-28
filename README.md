@@ -13,7 +13,7 @@ Measured on the code tagged `v1.1.0` unless a row says otherwise. Raw output for
 | Tier | Runs | Operations checked | Faults injected | Linearizability violations | Inconclusive | Stuck |
 |---|---|---|---|---|---|---|
 | Deterministic simulation, 3 and 5 nodes, full stack on the LSM engine ([results](results/m15/README.md)) | 10,000 valid of 10,000 | 16,619,611 | 313,565 | 0 | 0 | 0 |
-| Real processes, `kill -9`, pauses, partitions ([results](results/m15/README.md#real-processes)) | 100 of 100 | 3,490,937 | 890 | 0 | 0 | 0 |
+| Real processes, `kill -9`, pauses, partitions ([results](results/m16/README.md#real-processes)) | 100 of 100 | 4,340,836 | 884 | 0 | 0 | 0 |
 
 Every optimisation in M13 and the M15 fix had to pass the full 10,000-seed run and the planted-bug run on the commit that shipped it ([summary](results/m13/suites/summary.txt)). The first M15 run failed on two seeds; the three bugs behind them are in the table below, and the suite was rerun from the start.
 

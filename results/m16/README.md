@@ -78,3 +78,11 @@ median of 2:
 - Bytes sent to peers per committed entry rose from 490 to 1,294 with
   batching on a fast disk. More heartbeats and commit-only messages per
   entry are the likely reason; it does not show in throughput.
+
+## Real processes
+
+Same campaign as M12, M14 and M15 on the M16 code (`43d5db3`): 100 runs, 70
+with 3 nodes and 30 with 5, 45 s each. **100 of 100 Ok**, 4,340,836 operations
+checked, all definite, 884 faults. On the same seeds and the same workspace,
+M15 checked 3,490,937 operations, so 24% more work got done under the same
+faults. Raw: `chaos.jsonl`.
