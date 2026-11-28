@@ -31,7 +31,11 @@ type Config struct {
 
 	QueueSize      int           // client requests waiting for the loop [4096]
 	RequestTimeout time.Duration // how long a request waits for its result [5s]
-	Logger         *slog.Logger
+	// MaxQueueWait: a request that waited longer than this for the loop is
+	// answered 503 without being proposed [1s, the client's attempt timeout:
+	// by then the client has retried]. M16.
+	MaxQueueWait time.Duration
+	Logger       *slog.Logger
 
 	// MaxBatch caps how many queued requests share one loop turn, and so
 	// one fsync [256]. 1 turns group commit off (ablation A1).
