@@ -53,6 +53,7 @@ type LsmSM struct {
 	batch  *lsm.Batch // writes of the command being applied
 	err    error      // the engine failed; the node must stop
 	rs     *restoring // a snapshot being received chunk by chunk
+	stalls int        // writes that found L0 full and ran compaction to completion
 }
 
 var metaKey = []byte{0x00}
@@ -284,11 +285,18 @@ func (s *LsmSM) Apply(index, term uint64, data []byte) Result {
 	s.term = term
 	s.batch.Put(metaKey, binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, index), term))
 	if s.err == nil {
+		if s.db.Stalled() {
+			s.stalls++
+		}
 		s.setErr(applyBatch(s.db, s.batch))
 	}
 	s.batch = nil
 	return r
 }
+
+// WriteStalls counts writes that found L0 full under step compaction and
+// had to run compaction to completion inside Apply (a long loop turn).
+func (s *LsmSM) WriteStalls() int { return s.stalls }
 
 // applyBatch writes b. When L0 is full and compaction runs a step at a time
 // (A5, ManualMaintenance), Apply refuses with ErrWriteStall; finish the
