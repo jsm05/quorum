@@ -1,0 +1,1 @@
+{"cpu":"AMD Ryzen 7 4800H with Radeon Graphics","cores":16,"gomaxprocs":16,"ram_gb":7.4,"disk":"/dev/sdc ext4 1007G 16G 941G 2% /","os":"Linux 5.15.167.4-microsoft-standard-WSL2 x86_64","go":"go1.24.7","commit":"7412c40","fsync_probe":{"count":1000,"mean_ms":1.922,"p50_ms":1.816,"p95_ms":2.64,"p99_ms":3.088,"p999_ms":5.6,"max_ms":27.308},"taken":"2026-11-28T06:32:09+11:00"}
