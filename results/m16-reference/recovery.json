@@ -1,0 +1,28 @@
+{
+ "rig": {
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "cores": 4,
+  "gomaxprocs": 4,
+  "ram_gb": 15.6,
+  "disk": "/dev/root ext4 145G 59G 86G 41% /",
+  "os": "Linux 7.0.0-1020-azure x86_64",
+  "go": "go1.24.13",
+  "commit": "8eb87e2",
+  "fsync_probe": {
+   "count": 1000,
+   "mean_ms": 0.22,
+   "p50_ms": 0.203,
+   "p95_ms": 0.245,
+   "p99_ms": 0.402,
+   "p999_ms": 2.256,
+   "max_ms": 7.489
+  },
+  "taken": "2026-11-28T19:39:13Z"
+ },
+ "items": 100000,
+ "flags": "--inject-peer-delay=500us --snapshot-threshold=10000",
+ "data_bytes_per_node": 114673632,
+ "restart_seconds": 0.12434315,
+ "snapshot_seconds": 3.233339645,
+ "snap_index_installed": 122223
+}

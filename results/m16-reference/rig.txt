@@ -1,0 +1,1 @@
+{"cpu":"AMD EPYC 9V74 80-Core Processor","cores":4,"gomaxprocs":4,"ram_gb":15.6,"disk":"/dev/root ext4 145G 59G 86G 41% /","os":"Linux 7.0.0-1020-azure x86_64","go":"go1.24.13","commit":"8eb87e2","fsync_probe":{"count":1000,"mean_ms":0.506,"p50_ms":0.262,"p95_ms":0.426,"p99_ms":2.736,"p999_ms":52.992,"max_ms":89.213},"taken":"2026-11-28T16:42:54Z"}
