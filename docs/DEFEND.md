@@ -341,3 +341,29 @@ That the 10,000-seed rule works: the first run found three bugs in new code
 that passed every unit test I had written for it. It is also why the simulator
 now sends 64-byte chunks: with real chunk sizes, every simulated transfer was
 one chunk and none of that code ran under faults.
+
+## M16. Batching and overload
+
+**1. Why did twice the CPUs give the same peak?**
+Because the cluster was waiting, not computing. Each follower did one WAL
+write and fsync per AppendEntries (0.99 fsyncs per entry), so the commit rate
+was bounded by follower fsyncs, and the leader used about half a core.
+
+**2. Why is it safe to step many messages before one persist?**
+Raft only requires that nothing is sent that depends on state not yet durable.
+`drain` persists the whole Ready (all entries and the hard state from every
+message in the batch) before sending any reply, and
+`TestBatchedReceivesPersistOnceBeforeReplying` checks it. etcd's raft works the
+same way.
+
+**3. Why did a slow disk make the cluster collapse instead of just slowing down?**
+Requests queued past the client's 1 s attempt timeout, the client retried, and
+both attempts became log entries, each replicated and fsynced. More retries,
+longer queue, more retries. Now a request whose client has gone, or that
+waited more than 1 s, is not proposed; the client's retry carries the same
+(session, seq), so nothing is lost or applied twice.
+
+**4. Which of the two fixes mattered?**
+Depends on load. At 128 sessions on a slow disk only batching mattered (299 to
+3,094 writes/s). At 512 either one alone stopped the collapse. That is why the
+ablation switches exist.

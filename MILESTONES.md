@@ -621,6 +621,19 @@ go version    # go1.24.x is installed
 
 ---
 
+## M16. Batching on the loop and overload (after v1.1.0)
+
+**Goal.** Explain and fix what the 4-vCPU reference run showed: the same peak as 2 vCPU, a p99 tail of seconds, and a collapse to 0 writes/s at 512 sessions on a slow disk.
+
+**Done when**
+- [x] The cause is measured before anything changes (0.99 follower fsyncs per entry).
+- [x] Tests that fail before the change: followers batch queued messages; stale requests are not proposed.
+- [x] Before and after on one binary with ablation switches, on a fast and a slow disk.
+- [x] Real-process campaign green on the shipping code.
+- [ ] Reference rerun on the 4-vCPU runner (the `bench` workflow).
+
+---
+
 ## Stretch goals (only after M14)
 
 | # | Idea | Why it is interesting |

@@ -583,7 +583,8 @@ Each row has its reasoning in [docs/DECISIONS.md](docs/DECISIONS.md) under the m
 | 8.7 | Configuration as listed originally | Five M13 defaults added to the table | M13 |
 | 11 | ReadIndex for reads | As planned; W2 shows reads cost about the same as writes | M13 |
 | 12.1 | Assumed throughput and 1.2 KB per follower per write | Measured 887 writes/s sustainable (workspace) and 491 to 4,472 bytes per write to both followers (worst used) | M14, M15 |
-| 13 | Q1 decided at M13 | Left open, with workspace numbers labelled | M13 |
+| 13 | Q1 decided at M13 | Settled at M15/M16: a GitHub-hosted 4-vCPU runner (the `bench` workflow); workspace numbers stay labelled | M13, M16 |
+| 8.5 | Group commit of client requests | Since M16 every queued item on the loop (peer messages, timers, client requests) shares one batch and fsync; stale requests are not proposed | M16 |
 
 ## 15. References
 
