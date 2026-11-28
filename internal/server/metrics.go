@@ -23,6 +23,7 @@ type metrics struct {
 	fsync      *histogram // every fsync of the node's files
 	loopTurn   *histogram // one loop turn, including any inline flush or compaction
 	throttled  atomic.Int64
+	dropped    atomic.Int64 // stale requests not proposed (M16)
 	loopDrops  atomic.Int64
 }
 
@@ -72,6 +73,7 @@ func (m *metrics) write(w io.Writer, st api.Status, ts TransportStats) {
 	fmt.Fprintf(w, "# TYPE quorum_raft_leader gauge\nquorum_raft_leader %d\n", st.Leader)
 	fmt.Fprintf(w, "# TYPE quorum_is_leader gauge\nquorum_is_leader %d\n", isLeader)
 	fmt.Fprintf(w, "# TYPE quorum_proposals_throttled_total counter\nquorum_proposals_throttled_total %d\n", m.throttled.Load())
+	fmt.Fprintf(w, "# TYPE quorum_requests_dropped_stale_total counter\nquorum_requests_dropped_stale_total %d\n", m.dropped.Load())
 	fmt.Fprintf(w, "# TYPE quorum_loop_dropped_messages_total counter\nquorum_loop_dropped_messages_total %d\n", m.loopDrops.Load())
 	fmt.Fprintf(w, "# TYPE quorum_transport_sent_total counter\nquorum_transport_sent_total %d\n", ts.Sent)
 	fmt.Fprintf(w, "# TYPE quorum_transport_sent_bytes_total counter\nquorum_transport_sent_bytes_total %d\n", ts.SentBytes)

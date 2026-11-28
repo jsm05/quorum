@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,17 +21,19 @@ type request struct {
 	read bool
 	key  string
 	data []byte
-	cmd  kv.Command // the decoded write (planted bugs B03 and B10 look at it)
-	done chan reply // buffered: the loop never blocks on it
+	cmd  kv.Command      // the decoded write (planted bugs B03 and B10 look at it)
+	done chan reply      // buffered: the loop never blocks on it
+	ctx  context.Context // the HTTP request's: done once the client has gone
 
 	queued, picked time.Time // for the time breakdown (EVAL 5.7)
 }
 
 type reply struct {
-	res       kv.Result
-	err       error
-	notLeader bool
-	leader    raft.ID
+	res        kv.Result
+	err        error
+	notLeader  bool
+	leader     raft.ID
+	overloaded bool // not proposed: it waited too long in the queue
 }
 
 // handle starts a request on the loop goroutine. Its reply arrives later,
@@ -38,6 +41,20 @@ type reply struct {
 func (s *Server) handle(r *request) {
 	r.picked = time.Now()
 	s.m.queueWait.observe(r.picked.Sub(r.queued).Seconds())
+	// Stale requests are not proposed (M16). If the client has gone, its
+	// attempt timed out and it will retry; if the request waited longer
+	// than MaxQueueWait, the client is about to. Proposing either would add
+	// a log entry, replicated and fsynced, that nobody waits for, and under
+	// overload those entries are what kept the queue full.
+	if r.ctx != nil && r.ctx.Err() != nil {
+		s.m.dropped.Add(1)
+		return
+	}
+	if s.cfg.MaxQueueWait > 0 && r.picked.Sub(r.queued) > s.cfg.MaxQueueWait {
+		s.m.dropped.Add(1)
+		r.done <- reply{overloaded: true}
+		return
+	}
 	cb := func(res kv.Result, err error) {
 		if !r.read {
 			s.m.commitWait.observe(time.Since(r.picked).Seconds())
@@ -140,7 +157,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, op string, b
 		s.fail(w, op, http.StatusBadRequest, api.ErrValidation, err.Error())
 		return
 	}
-	s.submit(w, r, op, start, &request{data: kv.Encode(cmd), cmd: cmd, done: make(chan reply, 1)})
+	s.submit(w, r, op, start, &request{data: kv.Encode(cmd), cmd: cmd, done: make(chan reply, 1), ctx: r.Context()})
 }
 
 func (s *Server) serveGet(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +171,7 @@ func (s *Server) serveGet(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, "GetItem", http.StatusBadRequest, api.ErrValidation, msg)
 		return
 	}
-	s.submit(w, r, "GetItem", start, &request{read: true, key: req.Key, done: make(chan reply, 1)})
+	s.submit(w, r, "GetItem", start, &request{read: true, key: req.Key, done: make(chan reply, 1), ctx: r.Context()})
 }
 
 func decodeBody(r *http.Request, v any) error {
@@ -194,6 +211,9 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request, op string, start
 		return
 	}
 	switch {
+	case rep.overloaded:
+		s.fail(w, op, http.StatusServiceUnavailable, api.ErrThrottled, "overloaded: not proposed, safe to retry")
+		return
 	case rep.notLeader:
 		s.m.request(op, http.StatusMisdirectedRequest)
 		resp := api.Response{Error: api.ErrNotLeader, Message: "not the leader"}

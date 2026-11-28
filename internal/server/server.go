@@ -42,6 +42,9 @@ type Config struct {
 	MaxBatch int
 	// PeerDelay is added to every outgoing peer message (EVAL config D).
 	PeerDelay time.Duration
+	// FsyncDelay is added to every fsync, to stand in for a slow disk in
+	// benchmarks (M16: the laptop's 1.8 ms). Never set in production.
+	FsyncDelay time.Duration
 }
 
 // Server is one running member.
@@ -107,6 +110,9 @@ func Start(cfg Config) (*Server, error) {
 	if cfg.QueueSize <= 0 {
 		cfg.QueueSize = 4096
 	}
+	if cfg.MaxQueueWait == 0 {
+		cfg.MaxQueueWait = time.Second
+	}
 	if cfg.RequestTimeout <= 0 {
 		cfg.RequestTimeout = 5 * time.Second
 	}
@@ -130,7 +136,7 @@ func Start(cfg Config) (*Server, error) {
 	for id := range cfg.Peers {
 		nc.Peers = append(nc.Peers, id)
 	}
-	e := &env{s: s, fs: &timedFS{FS: vfs.NewOSFS(cfg.DataDir), h: s.m.fsync}, rng: rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(cfg.ID)))}
+	e := &env{s: s, fs: &timedFS{FS: vfs.NewOSFS(cfg.DataDir), h: s.m.fsync, delay: cfg.FsyncDelay}, rng: rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(cfg.ID)))}
 	n, err := node.Start(nc, e, nil)
 	if err != nil {
 		cancel()
@@ -192,23 +198,32 @@ func (s *Server) loop() {
 			return
 		case fn := <-s.events:
 			turn = time.Now()
-			fn()
+			s.node.Batch(func() { fn(); s.takeQueued() })
 		case r := <-s.reqs:
 			turn = time.Now()
-			s.node.Batch(func() {
-				s.handle(r)
-				for i := 1; i < s.cfg.MaxBatch; i++ {
-					select {
-					case r := <-s.reqs:
-						s.handle(r)
-					default:
-						return
-					}
-				}
-			})
+			s.node.Batch(func() { s.handle(r); s.takeQueued() })
 		}
 		s.m.loopTurn.observe(time.Since(turn).Seconds())
 		s.watchRole()
+	}
+}
+
+// takeQueued handles whatever else is already waiting, peer messages and
+// timers as well as client requests, up to MaxBatch, inside the caller's
+// node.Batch: everything shares one WAL write and one fsync, and replies go
+// out after it. Before M16 only client requests were batched, so a follower
+// paid one fsync per AppendEntries, and after a single slow fsync it stayed
+// behind for as long as the stall had lasted.
+func (s *Server) takeQueued() {
+	for i := 1; i < s.cfg.MaxBatch; i++ {
+		select {
+		case fn := <-s.events:
+			fn()
+		case r := <-s.reqs:
+			s.handle(r)
+		default:
+			return
+		}
 	}
 }
 

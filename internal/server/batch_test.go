@@ -14,6 +14,13 @@ import (
 	"github.com/jsm05/quorum/internal/raft"
 )
 
+// nodeStatus reads a server's Raft status on its loop.
+func nodeStatus(s *Server) raft.Status {
+	var st raft.Status
+	s.call(func() { st = s.node.Status() })
+	return st
+}
+
 func (h *histogram) count() int64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -48,7 +55,7 @@ func TestFollowerBatchesQueuedMessages(t *testing.T) {
 	}
 	close(unblock)
 	deadline := time.Now().Add(10 * time.Second)
-	for fs.node.Status().Applied < c.servers[l].node.Status().Commit {
+	for nodeStatus(fs).Applied < nodeStatus(c.servers[l]).Commit {
 		if time.Now().After(deadline) {
 			t.Fatal("follower did not catch up")
 		}
@@ -68,7 +75,7 @@ func TestFollowerBatchesQueuedMessages(t *testing.T) {
 func TestStaleRequestsAreNotProposed(t *testing.T) {
 	c := startCluster(t, 1, func(cfg *Config) { cfg.MaxQueueWait = 200 * time.Millisecond })
 	s := c.servers[c.leader()]
-	last := s.node.Status().LastIndex
+	last := nodeStatus(s).LastIndex
 	unblock := make(chan struct{})
 	s.post(func() { <-unblock })
 
@@ -104,7 +111,7 @@ func TestStaleRequestsAreNotProposed(t *testing.T) {
 		}
 	}
 	time.Sleep(100 * time.Millisecond)
-	if got := s.node.Status().LastIndex; got != last {
+	if got := nodeStatus(s).LastIndex; got != last {
 		t.Fatalf("log grew from %d to %d: stale writes were proposed", last, got)
 	}
 	if code, _ := post(t, s.Addr(), "/v1/PutItem", api.WriteRequest{Key: "fresh", Item: api.Item{"x": api.N(1)}}); code != http.StatusOK {

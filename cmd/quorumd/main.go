@@ -56,6 +56,7 @@ func run(args []string) error {
 	engine := fs.String("engine", node.EngineLSM, "state machine: lsm or mem")
 	level := fs.String("log-level", "info", "debug, info, warn or error")
 	peerDelay := fs.Duration("inject-peer-delay", 0, "add this delay to every outgoing peer message (benchmark config D: 500us)")
+	fsyncDelay := fs.Duration("inject-fsync-delay", 0, "add this delay to every fsync, a slow disk for benchmarks (never in production)")
 	batchCap := fs.Int("batch-cap", 256, "max client requests per loop turn and fsync (1 turns group commit off: ablation A1)")
 	sendFirst := fs.Bool("send-before-fsync", true, "leader sends AppendEntries before its own fsync (ablation A2)")
 	lazyCommit := fs.Bool("lazy-commit", true, "do not fsync a Ready that only raises the commit index (optimisation A4)")
@@ -96,7 +97,7 @@ func run(args []string) error {
 	nc.LSM.DisableWAL = !*lsmWAL
 	nc.LSM.ManualMaintenance = *stepCompaction
 	s, err := server.Start(server.Config{ID: raft.ID(*id), Peers: p, APIs: a, DataDir: *data,
-		Node: nc, Logger: log, MaxBatch: *batchCap, PeerDelay: *peerDelay})
+		Node: nc, Logger: log, MaxBatch: *batchCap, PeerDelay: *peerDelay, FsyncDelay: *fsyncDelay})
 	if err != nil {
 		return err
 	}
