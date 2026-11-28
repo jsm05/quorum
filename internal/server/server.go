@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jsm05/quorum/internal/lsm"
 	"github.com/jsm05/quorum/internal/node"
 	"github.com/jsm05/quorum/internal/raft"
 	"github.com/jsm05/quorum/internal/vfs"
@@ -196,23 +197,57 @@ func (s *Server) loop() {
 	defer s.loopWG.Done()
 	for {
 		var turn time.Time
+		var before loopCounters
+		items := 1
 		select {
 		case <-s.ctx.Done():
 			return
 		case fn := <-s.events:
-			turn = time.Now()
+			turn, before = time.Now(), s.loopCounters()
 			if s.cfg.NoPeerBatch {
 				fn()
 			} else {
-				s.node.Batch(func() { fn(); s.takeQueued() })
+				s.node.Batch(func() { fn(); items += s.takeQueued() })
 			}
 		case r := <-s.reqs:
-			turn = time.Now()
-			s.node.Batch(func() { s.handle(r); s.takeQueued() })
+			turn, before = time.Now(), s.loopCounters()
+			s.node.Batch(func() { s.handle(r); items += s.takeQueued() })
 		}
-		s.m.loopTurn.observe(time.Since(turn).Seconds())
+		d := time.Since(turn)
+		s.m.loopTurn.observe(d.Seconds())
+		if d > slowTurn {
+			s.slowTurn(d, items, before)
+		}
 		s.watchRole()
 	}
+}
+
+// slowTurn is the loop turn length worth a log line: about a third of the
+// shortest election timeout, so a stall that could cost an election shows.
+const slowTurn = 100 * time.Millisecond
+
+// loopCounters is what a turn did, read before and after it.
+type loopCounters struct {
+	flushes, compactions int
+	snapIndex            uint64
+}
+
+func (s *Server) loopCounters() loopCounters {
+	c := loopCounters{snapIndex: s.node.SnapIndex()}
+	if e, ok := s.node.SM().(interface{ EngineMetrics() lsm.Metrics }); ok {
+		m := e.EngineMetrics()
+		c.flushes, c.compactions = m.Flushes, m.Compactions
+	}
+	return c
+}
+
+// slowTurn logs a long loop turn with what happened in it.
+func (s *Server) slowTurn(d time.Duration, items int, before loopCounters) {
+	after := s.loopCounters()
+	s.m.slowTurns.Add(1)
+	s.log.Warn("slow loop turn", "ms", d.Milliseconds(), "items", items,
+		"flushes", after.flushes-before.flushes, "compactions", after.compactions-before.compactions,
+		"checkpoint", after.snapIndex != before.snapIndex, "role", s.node.Status().Role.String())
 }
 
 // takeQueued handles whatever else is already waiting, peer messages and
@@ -221,21 +256,23 @@ func (s *Server) loop() {
 // out after it. Before M16 only client requests were batched, so a follower
 // paid one fsync per AppendEntries, and after a single slow fsync it stayed
 // behind for as long as the stall had lasted.
-func (s *Server) takeQueued() {
+func (s *Server) takeQueued() int {
 	events := s.events
 	if s.cfg.NoPeerBatch {
 		events = nil // a nil channel is never ready
 	}
-	for i := 1; i < s.cfg.MaxBatch; i++ {
+	n := 0
+	for ; n+1 < s.cfg.MaxBatch; n++ {
 		select {
 		case fn := <-events:
 			fn()
 		case r := <-s.reqs:
 			s.handle(r)
 		default:
-			return
+			return n
 		}
 	}
+	return n
 }
 
 // watchRole logs role changes and the moment a new leader's first entry

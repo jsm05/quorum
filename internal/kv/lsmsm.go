@@ -54,6 +54,7 @@ type LsmSM struct {
 	err    error      // the engine failed; the node must stop
 	rs     *restoring // a snapshot being received chunk by chunk
 	stalls int        // writes that found L0 full and ran compaction to completion
+	paced  int64      // engine UserBytes at the last Maintain
 }
 
 var metaKey = []byte{0x00}
@@ -323,19 +324,39 @@ func encodeSession(id uint64, s *session) []byte {
 	return b
 }
 
-// MaintenanceBudget is how much compaction work one Maintain call does:
-// small enough that a loop turn stays short, large enough to keep up.
+// MaintenanceBudget is the size of one compaction step, and the least work
+// one Maintain call does.
 const MaintenanceBudget = 64 << 10
 
-// Maintain advances compaction by a bounded step when the engine runs
-// with ManualMaintenance (A5); otherwise compaction happens inside Apply
-// and this does nothing.
+// CompactionDebt is how many bytes of compaction work Maintain does per byte
+// written since the last call: above the engine's write amplification
+// (about 5 under W1, 9 to 11 under W3), so compaction keeps pace.
+const CompactionDebt = 12
+
+// Maintain advances compaction when the engine runs with ManualMaintenance
+// (A5); otherwise compaction happens inside Apply and this does nothing.
+// It does work in proportion to what was written since the last call: a
+// fixed step per call fell behind once a loop turn could apply 256 entries
+// (M16), L0 filled up, and writes ran whole compactions inside Apply.
 func (s *LsmSM) Maintain() {
 	if !s.opts.ManualMaintenance || s.err != nil {
 		return
 	}
-	if _, err := s.db.MaintainSome(MaintenanceBudget); err != nil {
-		s.setErr(err)
+	written := s.db.Metrics().UserBytes - s.paced
+	if written < 0 { // a new engine after a restore
+		written = 0
+	}
+	s.paced += written
+	budget := max(int64(MaintenanceBudget), written*CompactionDebt)
+	for done := int64(0); done < budget; done += MaintenanceBudget {
+		more, err := s.db.MaintainSome(MaintenanceBudget)
+		if err != nil {
+			s.setErr(err)
+			return
+		}
+		if !more {
+			return
+		}
 	}
 }
 
@@ -509,6 +530,7 @@ func (s *LsmSM) Restore(term uint64, data []byte) error {
 	// The switch is durable: the new engine is the state machine now.
 	old := s.db
 	s.db, s.engine = db, num
+	s.paced = db.Metrics().UserBytes // a restore is not debt for Maintain
 	s.applied, s.term, s.maxSessions, s.sessions = f.Applied, term, f.MaxSessions, sessions
 	if err := old.Close(); err != nil && !errors.Is(err, lsm.ErrClosed) {
 		return err
@@ -696,6 +718,7 @@ func (s *LsmSM) FinishRestore() error {
 	// The switch is durable: the new engine is the state machine now.
 	old := s.db
 	s.db, s.engine = rs.db, rs.num
+	s.paced = rs.db.Metrics().UserBytes // a restore is not debt for Maintain
 	if err := s.load(); err != nil {
 		return err
 	}
