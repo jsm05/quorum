@@ -725,12 +725,21 @@ func (r *Raft) handleSnapshot(m Message) {
 		r.send(resp)
 		return
 	}
-	// Complete. Everything the snapshot covers is committed, so the log is
-	// replaced; the leader resends whatever comes after.
+	// Complete. Everything the snapshot covers is committed. If the log
+	// already has the snapshot's last entry, the entries after it are kept
+	// (paper Figure 13, step 6): this follower may have acknowledged them
+	// while the transfer was in flight, and the leader counts them. Otherwise
+	// the log is replaced and the leader resends whatever comes after.
 	meta := r.recv.meta
 	r.recv = nil
-	r.log.reset(meta.Index, meta.Term)
-	r.commit, r.applied, r.stabled = meta.Index, meta.Index, meta.Index
+	if meta.Index > r.log.offset && r.log.term(meta.Index) == meta.Term {
+		r.log.compact(meta.Index)
+		r.stabled = max(r.stabled, meta.Index)
+	} else {
+		r.log.reset(meta.Index, meta.Term)
+		r.stabled = meta.Index
+	}
+	r.commit, r.applied = meta.Index, meta.Index
 	r.toInstall = &Snapshot{Meta: meta}
 	resp.Commit = r.commit
 	r.send(resp) // goes out after the driver has installed the snapshot
