@@ -45,20 +45,36 @@ type proc struct {
 // outgoing connection (a client's, a proxy's) before quorumd binds it, or
 // again before a killed node restarts. The first M12 campaign lost a run
 // to exactly that.
+//
+// A port is never handed out twice by one process (until 6,000 have been),
+// since the earlier one may not be bound yet when the next is picked.
 func FreePort() (string, error) {
+	portMu.Lock()
+	defer portMu.Unlock()
+	if len(portUsed) >= 6000 {
+		portUsed = map[int]bool{}
+	}
 	for tries := 0; tries < 1000; tries++ {
 		port := 20000 + portRand.IntN(12768)
+		if portUsed[port] {
+			continue
+		}
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err != nil {
 			continue // in use
 		}
 		ln.Close()
+		portUsed[port] = true
 		return ln.Addr().String(), nil
 	}
 	return "", fmt.Errorf("no free port in 20000-32767")
 }
 
-var portRand = rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(os.Getpid())))
+var (
+	portMu   sync.Mutex
+	portUsed = map[int]bool{}
+	portRand = rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(os.Getpid())))
+)
 
 func newCluster(bin, dir string, n int, env []string) (*cluster, error) {
 	c := &cluster{bin: bin, dir: dir, env: env, peer: map[raft.ID]string{}, api: map[raft.ID]string{},
