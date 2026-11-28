@@ -6,3 +6,4 @@ A6 @ db5d90f: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16621548,
 restore-fix @ afd17d5: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16621548, median wall 214.0 ms; planted bugs caught 15/15 (test exit 0, rerun on f90e83a after an environment restart: same system code, only bench and docs changed)
 M15 @ 2866091: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16619611, median wall 290.0 ms; planted bugs caught 15/15 (test exit 0)
 M16-pace @ 43f9cfb: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16619611, median wall 219.0 ms; planted bugs caught 15/15 (test exit 0)
+snapkeep @ 2274c88: 10000 runs, verdicts {'Ok': 10000}, under 500 ops 0, ops 16619611, median wall 241.0 ms; planted bugs caught 15/15 (test exit 0)
