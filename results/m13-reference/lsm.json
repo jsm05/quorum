@@ -1,0 +1,37 @@
+{
+ "keys": 1000000,
+ "value_bytes": 100,
+ "load_seconds": 5.220201798,
+ "files_per_level": [
+  3,
+  5,
+  52,
+  0,
+  0,
+  0,
+  0
+ ],
+ "write_amp": 6.382221769911505,
+ "space_amp": 1.0708773362831858,
+ "read_present": {
+  "count": 20000,
+  "mean_ms": 0.004,
+  "p50_ms": 0.004,
+  "p95_ms": 0.008,
+  "p99_ms": 0.02,
+  "p999_ms": 0.098,
+  "max_ms": 0.254
+ },
+ "read_absent": {
+  "count": 20000,
+  "mean_ms": 0,
+  "p50_ms": 0,
+  "p95_ms": 0,
+  "p99_ms": 0.005,
+  "p999_ms": 0.012,
+  "max_ms": 0.139
+ },
+ "blocks_per_absent_lookup": 0.03735,
+ "blocks_per_absent_lookup_no_bloom": 4.53725,
+ "tables_probed_per_absent_lookup": 4.52585
+}
