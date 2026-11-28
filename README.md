@@ -2,7 +2,7 @@
 
 One DynamoDB partition, built from scratch in Go: Raft replication, an LSM storage engine, conditional writes, and an idempotent client. The main result is not the database. It is the evidence that it stays linearizable while nodes crash, disks forget and networks partition.
 
-> **Status: v1.1.0.** All 14 planned milestones, plus M15, which fixed the snapshot bug M13 found. Performance numbers are from a 2-vCPU cloud workspace and are labelled as smoke numbers; the reference-rig run is one command (`make bench-reference`). See [docs/PROGRESS.md](docs/PROGRESS.md).
+> **Status: v1.1.0.** All 14 planned milestones, plus M15, which fixed the snapshot bug M13 found. Performance numbers are from a 4-vCPU GitHub-hosted runner (`make bench-reference`, or the `bench` workflow). See [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Results
 
@@ -21,22 +21,24 @@ Every optimisation in M13 and the M15 fix had to pass the full 10,000-seed run a
 
 ### Performance
 
-Workspace smoke numbers: Intel Xeon 2.1 GHz, **2 shared vCPUs** for all nodes and the load generator, ext4 on a virtual disk, fsync p50 0.22 ms / p99 0.39 ms, Go 1.24.7, shortened runs. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. Measured at M13 on v1.0.0 ([details](results/m13/performance.md)); M15 did not change throughput ([A/B](results/m15/README.md#no-throughput-regression-ab-w1txt-w1-3dlog)).
+Reference run on a GitHub-hosted runner: AMD EPYC 9V74, **4 vCPU**, 16 GB, ext4 on the cloud disk (fsync p50 0.28 ms, p99 61.7 ms: this disk has slow outliers), Go 1.24.13, full EVAL durations (20 s warm-up, 60 s closed-loop and 120 s open-loop runs, 3 repetitions), code as in v1.1.0. All nodes and the load generator share the machine. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. ([raw](results/m13-reference/), [write-up](results/m13-reference/README.md))
 
 | | 3 nodes | 5 nodes |
 |---|---|---|
-| Peak conditional writes/s (closed loop) | 1,774 | 1,211 |
-| p50 / p99 write latency at 50% of peak (open loop) | 3.9 ms / 387 ms | 4.6 ms / 766 ms |
-| p50 / p99 linearizable read latency at 50% of peak (W2, 3 nodes) | 3.6 ms / 522 ms | not run |
+| Peak conditional writes/s (closed loop) | 1,809 | 1,388 |
+| p50 / p99 write latency at 50% of peak (open loop) | 3.9 ms / 578 ms | 39.7 ms / 4,489 ms |
+| p50 / p99 linearizable read latency at 50% of peak (W2, 3 nodes) | 17.3 ms / 2,310 ms | not run |
 
-| Failover after `kill -9` of the leader (200 trials, 3 nodes, v1.0.0) | p50 | p99 |
+| Failover after `kill -9` of the leader (200 trials, 3 nodes) | p50 | p99 |
 |---|---|---|
-| Time to the next successful write | 603 ms | 1,067 ms |
+| Time to the next successful write | 593 ms | 1,122 ms |
 
 | Snapshot to a follower that missed 30,000 writes | v1.0.0 | v1.1.0 |
 |---|---|---|
-| About 100 MB of state | 66 s | 4.0 s |
-| About 1.1 GB of state | never caught up | 39 s |
+| About 100 MB of state | 66 s | 3.1 s (4.0 s on 2 vCPU) |
+| About 1.1 GB of state | never caught up | 39 s (2 vCPU) |
+
+The p50s are fine and the p99s are not: hundreds of milliseconds at 3 nodes and seconds at 5. The same tail shows up on 2 vCPU, so it is not CPU contention, and the leader used about half a core at peak, so it is not CPU at all. Twice the CPUs also gave the same peak as the 2-vCPU workspace (1,774). The next milestone goes after where the time is spent waiting.
 
 What M13's profiling and six optimisations did, at the same offered load (365 writes/s, 3 nodes):
 
@@ -52,7 +54,7 @@ The biggest wins came from profiling, not from the optimisations I planned: 37% 
 - "0 violations found in N runs" is evidence, not a proof. Random testing finds bugs. It cannot show there are none.
 - The simulation covers everything except sockets, timers and goroutines. The real-process runs cover those, with far fewer runs.
 - `kill -9` does not lose data the kernel already accepted, so missing-fsync bugs are only tested in simulation, on a filesystem that forgets everything not synced.
-- All nodes ran on one 2-vCPU machine. Network delay was injected, not real, and the nodes competed for CPU, which is also why the p99s are hundreds of milliseconds. They are not reference numbers.
+- All nodes ran on one machine (4 vCPU for the headline, 2 vCPU for the M13 ablations). Network delay was injected, not real. The p99 tail is a known open problem, not a measurement artefact.
 
 Full list: [TEST_SPEC.md section 7](TEST_SPEC.md#7-what-these-tests-do-not-show).
 
