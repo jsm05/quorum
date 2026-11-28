@@ -225,3 +225,43 @@ func TestSnapshotAndRestart(t *testing.T) {
 		t.Fatalf("v = %d after restart, want 35", it["v"].N)
 	}
 }
+
+// M16: the server now hands a node several peer messages inside one Batch.
+// Nothing is sent until the single persist that covers all of them is
+// durable, and then every message gets its answer.
+func TestBatchedReceivesPersistOnceBeforeReplying(t *testing.T) {
+	fs := vfs.NewCrashFS(rand.New(rand.NewPCG(1, 1)))
+	env := &fakeEnv{fs: fs}
+	n, err := Start(Config{ID: 1, Peers: []raft.ID{1, 2, 3}, DiskLatency: time.Millisecond}, env, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prev uint64
+	n.Batch(func() {
+		for i := uint64(1); i <= 3; i++ {
+			var prevTerm uint64 // the entry before the first is index 0, term 0
+			if prev > 0 {
+				prevTerm = 1
+			}
+			n.Receive(raft.Message{Type: raft.MsgApp, From: 2, To: 1, Term: 1, Index: prev, LogTerm: prevTerm,
+				Entries: []raft.Entry{{Index: i, Term: 1, Data: []byte{byte(i)}}}})
+			prev = i
+		}
+	})
+	if len(env.sent) != 0 {
+		t.Fatalf("sent %v before the batch was durable", env.sent)
+	}
+	if got := len(env.timers); got == 0 {
+		t.Fatal("no PersistDone pending")
+	}
+	env.timers[len(env.timers)-1]() // PersistDone for the one write covering all three
+	acks := 0
+	for _, m := range env.sent {
+		if m.Type == raft.MsgAppResp && !m.Reject {
+			acks++
+		}
+	}
+	if acks != 3 || n.Status().Stabled != 3 {
+		t.Fatalf("after one persist: %d acks, stabled %d; want 3 and 3 (sent %+v)", acks, n.Status().Stabled, env.sent)
+	}
+}
