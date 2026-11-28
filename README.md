@@ -13,9 +13,9 @@ Measured on the code tagged `v1.2.0` unless a row says otherwise. Raw output for
 | Tier | Runs | Operations checked | Faults injected | Linearizability violations | Inconclusive | Stuck |
 |---|---|---|---|---|---|---|
 | Deterministic simulation, 3 and 5 nodes, full stack on the LSM engine ([results](results/m15/README.md)) | 10,000 valid of 10,000 | 16,619,611 | 313,565 | 0 | 0 | 0 |
-| Real processes, `kill -9`, pauses, partitions ([results](results/m16/README.md#real-processes)) | 100 of 100 | 4,340,836 | 884 | 0 | 0 | 0 |
+| Real processes, `kill -9`, pauses, partitions ([results](results/m16/README.md#real-processes-again-and-a-raft-bug-they-found)) | 100 of 100 | 5,255,089 | 889 | 0 | 0 | 0 |
 
-Every optimisation in M13 and the M15 fix had to pass the full 10,000-seed run and the planted-bug run on the commit that shipped it ([summary](results/m13/suites/summary.txt)). The first M15 run failed on two seeds; the three bugs behind them are in the table below, and the suite was rerun from the start.
+Every optimisation in M13, the M15 fix and both M16 changes had to pass the full 10,000-seed run and the planted-bug run on the commit that shipped it ([summary](results/m13/suites/summary.txt)). The first M15 run failed on two seeds, and the real-process campaign on the M16 compaction change got stuck once; the bugs behind them are in the table below, and each suite was rerun from the start.
 
 **Would the harness notice a bug?** All 15 planted bugs are caught ([full stack](results/m13/suites/bugs-M15.md), [storage](results/storage-planted-bugs.md)). Random simulator seeds catch 12 through the whole system, including a stale read from a deposed leader, a double-applied retry, a condition checked too early, a vote sent before it was persisted and the Raft paper's Figure 8 commit bug. Three are caught only by targeted storage tests: a resurrected tombstone, a missing directory fsync and a WAL that trusts bad checksums. Whether random seeds hit Figure 8 depends on the schedules: it was caught, then not after M13, then caught again after M15 ([why](results/m13/suites/notes.md)).
 
@@ -148,8 +148,10 @@ Real bugs only; the 15 planted ones are above. Full entries: [docs/FAILURE_LOG.m
 | M13 | W3 benchmark | A follower died installing a snapshot: "lsm: write stall" | With step compaction the engine refuses writes when L0 is full; `Restore` did not compact. The simulator's 5-key snapshots never filled L0 | `Restore` finishes compaction and retries (`afd17d5`) |
 | M13 | W3 benchmark | Leader changed every 8 s, then the kernel killed a node at 3.2 GB | Snapshots were built on the event loop as one slice and sent one chunk per round trip; every checkpoint restarted the transfer and every heartbeat started another copy, so a lagging follower never caught up | M15: windowed, named transfers streamed from a pinned engine iterator into a new engine (`7cb7bcb`) |
 | M15 | The fault suite, on the fix | A follower never caught up (seed 1827); a leader panicked (seed 5899) | Reordered acks restarted the transfer 70 times a second; a follower part-way through an older transfer of the same snapshot stalled a new one; a disk crash during a chunk read panicked instead of stopping the node | Three fixes with tests (`2866091`), suite rerun from the start |
+| M16 | Slow-loop-turn logging, after the 4-vCPU p99 tail | Event-loop turns of 0.3 to 1.3 s at peak, each finishing several compactions | Once a loop turn could apply 256 entries, one fixed compaction step per turn fell behind, L0 filled, and a write ran compaction to completion inside the loop | Compaction work in proportion to bytes written |
+| M16 | Real-process campaign (seed 47) | A follower stopped at commit 20,007 while the others reached 27,917 | It acked entries up to 20,009 while a snapshot at 20,007 was in flight, then replaced its whole log on install; the leader took every rejection after that as stale | Keep the entries after the snapshot index (Raft paper Figure 13, step 6) |
 
-So far 8 real bugs, 3 of them in the fix for another. The harness also caught three bugs in itself (a port collision between chaos campaigns, a status endpoint that hashed the whole store on the event loop, an invariant that fired before a gap in its view filled), each logged with its fix. M11 and M12 found no Quorum bugs.
+So far 10 real bugs, 3 of them in the fix for another. The harness also caught three bugs in itself (a port collision between chaos campaigns, a status endpoint that hashed the whole store on the event loop, an invariant that fired before a gap in its view filled), each logged with its fix. M11 and M12 found no Quorum bugs.
 
 ## Decisions worth arguing about
 

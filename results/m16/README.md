@@ -114,3 +114,70 @@ p99 of 62 ms; on the build VM the same code has a p99 of 28 ms at 887/s. The
 tail on this runner is the open problem now.
 
 Failover: p50 596 ms, p99 1,222 ms. Snapshot catch-up for 109 MB: 3.2 s.
+
+## The tail: compaction pacing (after v1.2.0)
+
+**Measured first.** The server now logs any event-loop turn over 100 ms with
+what it did (`slow loop turn`: items, flushes, compactions, checkpoint) and
+counts them (`quorum_slow_loop_turns_total`). At peak on the build VM (W1, 3
+nodes, config D, 512 sessions), leader and followers alike had turns of 300 ms
+to 1.3 s, and almost every one finished several whole compactions, with no
+election and no snapshot.
+
+**Cause.** With step compaction (A5) the loop calls `Maintain` once per turn,
+and each call did one fixed 64 KiB step. Before M16 a turn applied a handful of
+entries; after M16 it can apply 256. At about 5,000 writes/s and a write
+amplification of about 5, compaction fell behind, L0 reached its stop limit,
+and the next write ran compaction to completion inside `Apply`, in the loop.
+The runner's slower disk makes each compaction longer, so it shows up there
+even at half load.
+
+**Fix (`git log --grep 'pace step compaction'`).** `Maintain` does compaction
+work in proportion to the bytes written since its last call (12 times, above
+W1's write amplification of about 5 and W3's 9 to 11), in 64 KiB steps, and
+stops when there is nothing to do. A restore does not count as writes. The
+test `TestCompactionKeepsPaceWithBatchedWrites` applies 20,000 writes of 1 KB in
+batches of 256 with small engine sizes: 28 writes stalled before, 0 after.
+
+Same binary flags, same machine, 2 repetitions each, 512 sessions closed loop
+then 1,800/s open loop (`pacing-before.jsonl`, `pacing-after.jsonl`):
+
+| | Before | After |
+|---|---|---|
+| Peak, writes/s | 4,286 / 5,130 | 4,232 / 4,482 |
+| p99 at 512 sessions | 791 / 651 ms | 243 / 218 ms |
+| Loop turns over 100 ms, 3 nodes | 72 (median 317 ms, max 1,282 ms) | 14 (median 117 ms, max 191 ms) |
+| Whole compactions inside those turns | 114 | 9 |
+| Open-loop p99 at 1,800/s | 39 / 30 ms | 88 / 39 ms |
+
+Peak moves within the run-to-run spread. On this machine the open-loop p99 at
+half load was already low and stays in the same range; the runner, where
+compaction is slower, is where the tail was.
+
+## Real processes again, and a Raft bug they found
+
+The same 100-run campaign on the pacing commit (`43f9cfb`) gave 99 Ok and
+1 Stuck (`chaos-43f9cfb.jsonl`): in seed 47 one follower stayed at commit
+20,007 through the 30 s convergence wait while the other four reached
+28,284. Reruns of seed 47 with progress logging reproduced it once in ten.
+The leader believed the follower had everything up to 20,009 and probed at
+20,010; the follower's log ended at 20,007.
+
+The follower had acknowledged entries up to 20,009 while a snapshot at
+20,007 was in flight, then replaced its whole log when the snapshot
+completed, dropping entries it had acknowledged. The leader's match stayed
+at 20,009, so it took every rejection after that as a stale reply. The bug
+dates from M15; the pacing change only shifted the timing. Fix (`2274c88`):
+when the log already has the snapshot's last entry with the same term, keep
+the entries after it (Raft paper Figure 13, step 6). Test:
+`TestSnapshotKeepsEntriesAfterIt`.
+
+On `2274c88`: 10,000 of 10,000 simulation runs Ok and 15 of 15 planted bugs
+(`../m13/suites/summary.txt`), and the campaign **100 of 100 Ok**, 5,255,089
+operations checked, all definite, 889 faults (`chaos-2274c88.jsonl`). Seed
+47 then passed 10 more reruns.
+
+One run of that campaign (seed 78) first failed with no leader and 0
+operations: the harness had given node 5 a port node 2 was already listening
+on, so node 5 exited at startup. That is a harness bug (fixed, with
+`TestFreePortNeverRepeats`), and the file has seed 78 rerun with the fix.
