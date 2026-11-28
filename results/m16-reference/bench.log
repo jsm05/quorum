@@ -1,0 +1,413 @@
+##[group]Run make bench-reference 2>&1 | tee bench.log
+[36;1mmake bench-reference 2>&1 | tee bench.log[0m
+shell: /usr/bin/bash -e {0}
+##[endgroup]
+./scripts/bench-reference.sh
+16:42:56 preloading 100000 items of 1024 bytes
+16:43:19 preloaded in 23s
+16:44:42 closed    1 sessions:      217 ops/s, errors 0.000%, p50 2.77 ms, p99 50.43 ms
+16:46:02 closed    1 sessions:      249 ops/s, errors 0.000%, p50 2.77 ms, p99 29.31 ms
+16:47:22 closed    1 sessions:      230 ops/s, errors 0.000%, p50 2.77 ms, p99 41.22 ms
+16:48:42 closed    8 sessions:     1860 ops/s, errors 0.000%, p50 2.48 ms, p99 33.02 ms
+16:50:02 closed    8 sessions:     1864 ops/s, errors 0.000%, p50 2.45 ms, p99 31.36 ms
+16:51:22 closed    8 sessions:     1357 ops/s, errors 0.000%, p50 2.48 ms, p99 94.72 ms
+16:52:42 closed   32 sessions:     3272 ops/s, errors 0.000%, p50 5.28 ms, p99 60.67 ms
+16:54:02 closed   32 sessions:     2801 ops/s, errors 0.000%, p50 5.47 ms, p99 122.37 ms
+16:55:22 closed   32 sessions:     1803 ops/s, errors 0.000%, p50 5.54 ms, p99 218.11 ms
+16:56:42 closed  128 sessions:     4423 ops/s, errors 0.000%, p50 15.68 ms, p99 228.35 ms
+16:58:02 closed  128 sessions:     3676 ops/s, errors 0.000%, p50 16.06 ms, p99 489.47 ms
+16:59:22 closed  128 sessions:     3187 ops/s, errors 0.000%, p50 16.77 ms, p99 264.19 ms
+17:00:43 closed  512 sessions:     3564 ops/s, errors 0.000%, p50 62.21 ms, p99 1695.74 ms
+17:02:03 closed  512 sessions:     4445 ops/s, errors 0.000%, p50 57.09 ms, p99 995.33 ms
+17:03:26 closed  512 sessions:     4530 ops/s, errors 0.000%, p50 57.09 ms, p99 815.10 ms
+17:03:26 peak: 4445 ops/s at 512 sessions
+17:05:48 open  25% (  1111/s): achieved   1110/s valid true, p50 7.07 p99 456.70 p99.9 839.68 max 1374.00 ms
+17:08:08 open  25% (  1111/s): achieved   1106/s valid true, p50 11.46 p99 905.22 p99.9 1646.59 max 1812.50 ms
+17:10:28 open  25% (  1111/s): achieved   1111/s valid true, p50 8.03 p99 473.09 p99.9 1187.84 max 1826.63 ms
+17:12:48 open  50% (  2222/s): achieved   2224/s valid true, p50 16.19 p99 1859.58 p99.9 2277.38 max 2401.66 ms
+17:15:08 open  50% (  2222/s): achieved   2218/s valid true, p50 4.32 p99 203.78 p99.9 497.66 max 586.17 ms
+17:17:28 open  50% (  2222/s): achieved   2229/s valid true, p50 6.94 p99 1122.30 p99.9 1712.13 max 1870.57 ms
+17:19:48 open  75% (  3334/s): achieved   3331/s valid true, p50 30.85 p99 2605.06 p99.9 2867.20 max 3420.99 ms
+17:22:08 open  75% (  3334/s): achieved   3322/s valid true, p50 35.07 p99 1597.44 p99.9 1974.27 max 2249.99 ms
+17:24:28 open  75% (  3334/s): achieved   3342/s valid true, p50 19.33 p99 1105.92 p99.9 1499.14 max 2427.02 ms
+17:24:28 leader engine during the runs: write amp 3.77, space amp 1.94, files per level [5 4 51 38 0 0 0]
+17:24:28 leader sent 1036 bytes to its peers per committed entry
+17:24:29 preloading 100000 items of 1024 bytes
+17:24:44 preloaded in 15s
+17:26:05 closed    1 sessions:     1273 ops/s, errors 0.000%, p50 0.58 ms, p99 6.30 ms
+17:27:25 closed    1 sessions:      786 ops/s, errors 0.000%, p50 0.60 ms, p99 16.51 ms
+17:28:45 closed    1 sessions:      991 ops/s, errors 0.000%, p50 0.58 ms, p99 7.26 ms
+17:30:05 closed    8 sessions:     2838 ops/s, errors 0.000%, p50 1.72 ms, p99 17.54 ms
+17:31:25 closed    8 sessions:     2572 ops/s, errors 0.000%, p50 1.75 ms, p99 22.91 ms
+17:32:45 closed    8 sessions:     2786 ops/s, errors 0.000%, p50 1.77 ms, p99 19.84 ms
+17:34:05 closed   32 sessions:     3548 ops/s, errors 0.000%, p50 5.09 ms, p99 70.14 ms
+17:35:25 closed   32 sessions:     4031 ops/s, errors 0.000%, p50 4.51 ms, p99 64.77 ms
+17:36:45 closed   32 sessions:     3371 ops/s, errors 0.000%, p50 4.45 ms, p99 132.10 ms
+17:38:05 closed  128 sessions:     3279 ops/s, errors 0.000%, p50 15.81 ms, p99 585.73 ms
+17:39:25 closed  128 sessions:     4121 ops/s, errors 0.000%, p50 15.81 ms, p99 382.98 ms
+17:40:45 closed  128 sessions:     3658 ops/s, errors 0.000%, p50 16.32 ms, p99 228.35 ms
+17:42:06 closed  512 sessions:     4554 ops/s, errors 0.000%, p50 52.99 ms, p99 1089.54 ms
+17:43:26 closed  512 sessions:     4127 ops/s, errors 0.000%, p50 59.14 ms, p99 987.14 ms
+17:44:46 closed  512 sessions:     4488 ops/s, errors 0.000%, p50 56.58 ms, p99 1056.77 ms
+17:44:46 peak: 4488 ops/s at 512 sessions
+17:44:46 leader engine during the runs: write amp 3.39, space amp 1.65, files per level [0 22 52 12 0 0 0]
+17:44:47 preloading 100000 items of 1024 bytes
+17:45:09 preloaded in 22s
+17:46:32 closed    1 sessions:      203 ops/s, errors 0.000%, p50 2.86 ms, p99 46.34 ms
+17:47:52 closed    1 sessions:      173 ops/s, errors 0.000%, p50 2.86 ms, p99 68.10 ms
+17:49:12 closed    1 sessions:      301 ops/s, errors 0.000%, p50 2.83 ms, p99 11.71 ms
+17:50:32 closed    8 sessions:     1390 ops/s, errors 0.000%, p50 2.93 ms, p99 44.29 ms
+17:51:52 closed    8 sessions:     1465 ops/s, errors 0.000%, p50 2.90 ms, p99 41.22 ms
+17:53:12 closed    8 sessions:     1060 ops/s, errors 0.000%, p50 2.93 ms, p99 91.65 ms
+17:54:32 closed   32 sessions:     2236 ops/s, errors 0.000%, p50 8.51 ms, p99 140.29 ms
+17:55:52 closed   32 sessions:     2366 ops/s, errors 0.000%, p50 8.51 ms, p99 109.06 ms
+17:57:12 closed   32 sessions:     2450 ops/s, errors 0.000%, p50 8.51 ms, p99 103.94 ms
+17:58:32 closed  128 sessions:     2661 ops/s, errors 0.000%, p50 25.73 ms, p99 399.36 ms
+17:59:53 closed  128 sessions:     2555 ops/s, errors 0.000%, p50 27.52 ms, p99 485.38 ms
+18:01:13 closed  128 sessions:     2463 ops/s, errors 0.000%, p50 25.22 ms, p99 514.05 ms
+18:02:34 closed  512 sessions:     3193 ops/s, errors 0.000%, p50 93.70 ms, p99 1220.61 ms
+18:03:54 closed  512 sessions:     3179 ops/s, errors 0.000%, p50 92.67 ms, p99 1318.91 ms
+18:05:14 closed  512 sessions:     2865 ops/s, errors 0.000%, p50 94.72 ms, p99 1220.61 ms
+18:05:14 peak: 3179 ops/s at 512 sessions
+18:07:35 open  25% (   795/s): achieved    796/s valid true, p50 3.98 p99 244.74 p99.9 395.26 max 452.70 ms
+18:09:55 open  25% (   795/s): achieved    792/s valid true, p50 3.89 p99 195.58 p99.9 370.69 max 494.71 ms
+18:12:15 open  25% (   795/s): achieved    794/s valid true, p50 5.47 p99 864.26 p99.9 1138.69 max 1283.50 ms
+18:14:35 open  50% (  1590/s): achieved   1572/s valid true, p50 12.86 p99 1695.74 p99.9 2039.81 max 2126.08 ms
+18:16:55 open  50% (  1590/s): achieved   1584/s valid true, p50 7.58 p99 366.59 p99.9 552.96 max 595.70 ms
+18:19:15 open  50% (  1590/s): achieved   1595/s valid true, p50 1744.90 p99 9109.50 p99.9 9502.72 max 9518.04 ms
+18:21:35 open  75% (  2384/s): achieved   2386/s valid true, p50 7766.02 p99 20316.16 p99.9 20578.30 max 20929.56 ms
+18:23:55 open  75% (  2384/s): achieved   2375/s valid true, p50 19.07 p99 2244.61 p99.9 2539.52 max 2614.91 ms
+18:26:15 open  75% (  2384/s): achieved   2390/s valid true, p50 15.30 p99 1335.30 p99.9 1548.29 max 1612.44 ms
+18:26:15 leader engine during the runs: write amp 3.74, space amp 1.77, files per level [5 4 50 27 0 0 0]
+18:26:17 preloading 100000 items of 1024 bytes
+18:26:37 preloaded in 20s
+18:27:58 closed    1 sessions:      829 ops/s, errors 0.000%, p50 0.68 ms, p99 9.92 ms
+18:29:18 closed    1 sessions:      887 ops/s, errors 0.000%, p50 0.68 ms, p99 8.10 ms
+18:30:38 closed    1 sessions:      820 ops/s, errors 0.000%, p50 0.68 ms, p99 9.79 ms
+18:31:58 closed    8 sessions:     1999 ops/s, errors 0.000%, p50 2.32 ms, p99 25.73 ms
+18:33:18 closed    8 sessions:     1939 ops/s, errors 0.000%, p50 2.35 ms, p99 26.24 ms
+18:34:38 closed    8 sessions:     1858 ops/s, errors 0.000%, p50 2.32 ms, p99 29.57 ms
+18:35:58 closed   32 sessions:     2779 ops/s, errors 0.000%, p50 6.94 ms, p99 75.26 ms
+18:37:18 closed   32 sessions:     2473 ops/s, errors 0.000%, p50 6.94 ms, p99 146.43 ms
+18:38:38 closed   32 sessions:     2445 ops/s, errors 0.000%, p50 7.07 ms, p99 122.37 ms
+18:39:58 closed  128 sessions:     3229 ops/s, errors 0.000%, p50 22.66 ms, p99 391.17 ms
+18:41:18 closed  128 sessions:     3324 ops/s, errors 0.000%, p50 22.91 ms, p99 387.07 ms
+18:42:43 closed  128 sessions:     2615 ops/s, errors 0.082%, p50 23.42 ms, p99 264.19 ms
+18:44:03 closed  512 sessions:     3534 ops/s, errors 0.000%, p50 89.60 ms, p99 1028.10 ms
+18:45:23 closed  512 sessions:     3300 ops/s, errors 0.000%, p50 95.74 ms, p99 946.18 ms
+18:46:43 closed  512 sessions:     2586 ops/s, errors 0.000%, p50 112.13 ms, p99 1253.38 ms
+18:46:43 peak: 3300 ops/s at 512 sessions
+18:46:44 leader engine during the runs: write amp 2.86, space amp 1.70, files per level [10 16 52 0 0 0 0]
+18:46:45 preloading 100000 items of 1024 bytes
+18:47:15 preloaded in 30s
+18:48:37 closed    1 sessions:      243 ops/s, errors 0.000%, p50 2.58 ms, p99 10.43 ms
+18:49:57 closed    1 sessions:      232 ops/s, errors 0.000%, p50 2.58 ms, p99 17.79 ms
+18:51:17 closed    1 sessions:      234 ops/s, errors 0.000%, p50 2.58 ms, p99 25.98 ms
+18:52:38 closed    8 sessions:     1467 ops/s, errors 0.000%, p50 2.51 ms, p99 48.90 ms
+18:53:58 closed    8 sessions:     1445 ops/s, errors 0.000%, p50 2.45 ms, p99 71.17 ms
+18:55:18 closed    8 sessions:     1369 ops/s, errors 0.000%, p50 2.45 ms, p99 95.74 ms
+18:56:38 closed   32 sessions:     3802 ops/s, errors 0.000%, p50 4.05 ms, p99 132.10 ms
+18:57:58 closed   32 sessions:     3676 ops/s, errors 0.000%, p50 3.95 ms, p99 77.31 ms
+18:59:18 closed   32 sessions:     3158 ops/s, errors 0.000%, p50 4.05 ms, p99 154.62 ms
+19:00:38 closed  128 sessions:     6615 ops/s, errors 0.000%, p50 11.33 ms, p99 160.77 ms
+19:01:58 closed  128 sessions:     5574 ops/s, errors 0.000%, p50 11.97 ms, p99 242.69 ms
+19:03:18 closed  128 sessions:     5822 ops/s, errors 0.000%, p50 11.33 ms, p99 230.40 ms
+19:04:38 closed  512 sessions:     6569 ops/s, errors 0.000%, p50 44.80 ms, p99 569.34 ms
+19:05:58 closed  512 sessions:     6625 ops/s, errors 0.000%, p50 43.26 ms, p99 806.91 ms
+19:07:18 closed  512 sessions:     9040 ops/s, errors 0.000%, p50 41.73 ms, p99 561.15 ms
+19:07:18 peak: 6625 ops/s at 512 sessions
+19:09:38 open  50% (  3312/s): achieved   3310/s valid true, p50 8.64 p99 509.95 p99.9 741.38 max 806.01 ms
+19:11:59 open  50% (  3312/s): achieved   3297/s valid true, p50 5.02 p99 716.80 p99.9 1138.69 max 1194.00 ms
+19:14:19 open  50% (  3312/s): achieved   3325/s valid true, p50 4.13 p99 337.92 p99.9 708.61 max 816.04 ms
+19:14:19 leader engine during the runs: write amp 3.77, space amp 1.46, files per level [1 4 52 20 0 0 0]
+19:14:20 preloading 100000 items of 1024 bytes
+19:15:04 preloaded in 44s
+19:16:26 closed  128 sessions:     1881 ops/s, errors 0.000%, p50 42.75 ms, p99 387.07 ms
+19:17:46 closed  128 sessions:     1924 ops/s, errors 0.000%, p50 42.24 ms, p99 378.88 ms
+19:19:06 closed  128 sessions:     1970 ops/s, errors 0.000%, p50 42.75 ms, p99 374.78 ms
+19:19:06 peak: 1924 ops/s at 128 sessions
+19:19:06 leader engine during the runs: write amp 4.67, space amp 1.32, files per level [3 5 52 6 0 0 0]
+19:19:06 leader sent 486 bytes to its peers per committed entry
+19:19:07 preloading 100000 items of 1024 bytes
+19:19:27 preloaded in 20s
+19:20:48 closed   32 sessions:     3185 ops/s, errors 0.000%, p50 5.28 ms, p99 91.65 ms
+19:22:08 closed   32 sessions:     3356 ops/s, errors 0.000%, p50 5.47 ms, p99 88.58 ms
+19:23:28 closed   32 sessions:     3815 ops/s, errors 0.000%, p50 5.60 ms, p99 35.07 ms
+19:24:49 closed  128 sessions:     3007 ops/s, errors 0.003%, p50 16.06 ms, p99 333.82 ms
+19:26:11 closed  128 sessions:     2639 ops/s, errors 0.000%, p50 14.78 ms, p99 333.82 ms
+19:27:33 closed  128 sessions:     3870 ops/s, errors 0.000%, p50 14.27 ms, p99 109.06 ms
+19:27:33 peak: 3356 ops/s at 32 sessions
+19:29:53 open  50% (  1678/s): achieved   1674/s valid true, p50 14.66 p99 2179.07 p99.9 3293.18 max 4068.51 ms
+19:32:13 open  50% (  1678/s): achieved   1673/s valid true, p50 23.68 p99 1269.76 p99.9 1761.28 max 1893.40 ms
+19:34:33 open  50% (  1678/s): achieved   1685/s valid true, p50 11.97 p99 528.38 p99.9 1138.69 max 1267.79 ms
+19:34:37 leader engine during the runs: write amp 10.65, space amp 1.02, files per level [7 8 82 804 307 0 0]
+trial   1: leader 3 killed, 1 took over in 813 ms (detect 305, elect 367, commit 3, client 137), extra terms 0
+trial   2: leader 1 killed, 3 took over in 511 ms (detect 399, elect 17, commit 3, client 92), extra terms 0
+trial   3: leader 3 killed, 2 took over in 448 ms (detect 305, elect 132, commit 2, client 9), extra terms 0
+trial   4: leader 2 killed, 3 took over in 618 ms (detect 319, elect 252, commit 3, client 44), extra terms 0
+trial   5: leader 3 killed, 1 took over in 530 ms (detect 377, elect 5, commit 3, client 145), extra terms 0
+trial   6: leader 1 killed, 3 took over in 596 ms (detect 467, elect 108, commit 2, client 19), extra terms 0
+trial   7: leader 3 killed, 2 took over in 442 ms (detect 303, elect 100, commit 2, client 37), extra terms 0
+trial   8: leader 2 killed, 3 took over in 669 ms (detect 417, elect 188, commit 3, client 61), extra terms 0
+trial   9: leader 3 killed, 2 took over in 556 ms (detect 443, elect 43, commit 2, client 69), extra terms 0
+trial  10: leader 2 killed, 1 took over in 610 ms (detect 560, elect 19, commit 1, client 30), extra terms 0
+trial  11: leader 1 killed, 3 took over in 565 ms (detect 452, elect 81, commit 1, client 32), extra terms 0
+trial  12: leader 3 killed, 2 took over in 951 ms (detect 553, elect 366, commit 3, client 29), extra terms 0
+trial  13: leader 2 killed, 3 took over in 809 ms (detect 591, elect 187, commit 2, client 29), extra terms 0
+trial  14: leader 3 killed, 1 took over in 477 ms (detect 464, elect 6, commit 2, client 5), extra terms 0
+trial  15: leader 1 killed, 2 took over in 611 ms (detect 553, elect 8, commit 2, client 48), extra terms 0
+trial  16: leader 2 killed, 3 took over in 583 ms (detect 519, elect 59, commit 2, client 3), extra terms 0
+trial  17: leader 3 killed, 1 took over in 734 ms (detect 598, elect 44, commit 2, client 90), extra terms 0
+trial  18: leader 1 killed, 2 took over in 1222 ms (detect 795, elect 365, commit 0, client 62), extra terms 0
+trial  19: leader 2 killed, 1 took over in 984 ms (detect 461, elect 491, commit 3, client 29), extra terms 0
+trial  20: leader 1 killed, 3 took over in 735 ms (detect 557, elect 117, commit 2, client 58), extra terms 0
+trial  21: leader 3 killed, 1 took over in 503 ms (detect 353, elect 6, commit 2, client 143), extra terms 0
+trial  22: leader 1 killed, 2 took over in 620 ms (detect 597, elect 5, commit 2, client 15), extra terms 0
+trial  23: leader 2 killed, 1 took over in 656 ms (detect 572, elect 6, commit 2, client 76), extra terms 0
+trial  24: leader 1 killed, 2 took over in 515 ms (detect 475, elect 6, commit 2, client 31), extra terms 0
+trial  25: leader 2 killed, 3 took over in 526 ms (detect 339, elect 152, commit 2, client 33), extra terms 0
+trial  26: leader 3 killed, 1 took over in 633 ms (detect 560, elect 35, commit 2, client 36), extra terms 0
+trial  27: leader 1 killed, 2 took over in 405 ms (detect 338, elect 6, commit 2, client 59), extra terms 0
+trial  28: leader 2 killed, 1 took over in 584 ms (detect 525, elect 16, commit 2, client 41), extra terms 0
+trial  29: leader 1 killed, 2 took over in 678 ms (detect 608, elect 15, commit 49, client 6), extra terms 0
+trial  30: leader 2 killed, 3 took over in 522 ms (detect 408, elect 78, commit 2, client 34), extra terms 0
+trial  31: leader 3 killed, 1 took over in 615 ms (detect 538, elect 6, commit 3, client 68), extra terms 0
+trial  32: leader 1 killed, 2 took over in 648 ms (detect 598, elect 5, commit 38, client 7), extra terms 0
+trial  33: leader 2 killed, 3 took over in 677 ms (detect 596, elect 44, commit 31, client 6), extra terms 0
+trial  34: leader 3 killed, 2 took over in 655 ms (detect 459, elect 141, commit 3, client 52), extra terms 0
+trial  35: leader 2 killed, 3 took over in 487 ms (detect 386, elect 79, commit 2, client 20), extra terms 0
+trial  36: leader 3 killed, 1 took over in 1163 ms (detect 668, elect 465, commit 3, client 27), extra terms 0
+trial  37: leader 1 killed, 3 took over in 952 ms (detect 302, elect 534, commit 2, client 114), extra terms 0
+trial  38: leader 3 killed, 1 took over in 382 ms (detect 370, elect 5, commit 3, client 3), extra terms 0
+trial  39: leader 1 killed, 2 took over in 581 ms (detect 558, elect 6, commit 3, client 14), extra terms 0
+trial  40: leader 2 killed, 1 took over in 506 ms (detect 468, elect 5, commit 3, client 31), extra terms 0
+trial  41: leader 1 killed, 2 took over in 537 ms (detect 503, elect 5, commit 4, client 25), extra terms 0
+trial  42: leader 2 killed, 1 took over in 590 ms (detect 519, elect 6, commit 2, client 63), extra terms 0
+trial  43: leader 1 killed, 3 took over in 566 ms (detect 492, elect 62, commit 2, client 9), extra terms 0
+trial  44: leader 3 killed, 1 took over in 596 ms (detect 564, elect 6, commit 2, client 23), extra terms 0
+trial  45: leader 1 killed, 2 took over in 493 ms (detect 475, elect 6, commit 2, client 10), extra terms 0
+trial  46: leader 2 killed, 1 took over in 754 ms (detect 317, elect 371, commit 3, client 63), extra terms 0
+trial  47: leader 1 killed, 3 took over in 322 ms (detect 109, elect 150, commit 61, client 3), extra terms 0
+trial  48: leader 3 killed, 1 took over in 630 ms (detect 588, elect 30, commit 2, client 10), extra terms 0
+trial  49: leader 1 killed, 3 took over in 908 ms (detect 715, elect 140, commit 47, client 7), extra terms 0
+trial  50: leader 3 killed, 2 took over in 413 ms (detect 338, elect 67, commit 3, client 6), extra terms 0
+trial  51: leader 2 killed, 3 took over in 541 ms (detect 348, elect 176, commit 2, client 15), extra terms 0
+trial  52: leader 3 killed, 1 took over in 557 ms (detect 518, elect 6, commit 3, client 30), extra terms 0
+trial  53: leader 1 killed, 2 took over in 621 ms (detect 508, elect 10, commit 2, client 101), extra terms 0
+trial  54: leader 2 killed, 3 took over in 1011 ms (detect 504, elect 483, commit 5, client 19), extra terms 0
+trial  55: leader 3 killed, 2 took over in 995 ms (detect 449, elect 504, commit 2, client 40), extra terms 0
+trial  56: leader 2 killed, 1 took over in 552 ms (detect 394, elect 131, commit 3, client 24), extra terms 0
+trial  57: leader 1 killed, 2 took over in 1131 ms (detect 398, elect 725, commit 3, client 5), extra terms 0
+trial  58: leader 2 killed, 1 took over in 797 ms (detect 331, elect 389, commit 1, client 76), extra terms 0
+trial  59: leader 1 killed, 2 took over in 576 ms (detect 548, elect 6, commit 2, client 20), extra terms 0
+trial  60: leader 2 killed, 3 took over in 857 ms (detect 543, elect 280, commit 29, client 6), extra terms 0
+trial  61: leader 3 killed, 2 took over in 841 ms (detect 510, elect 46, commit 2, client 283), extra terms 0
+trial  62: leader 2 killed, 3 took over in 361 ms (detect 313, elect 43, commit 2, client 3), extra terms 0
+trial  63: leader 3 killed, 2 took over in 423 ms (detect 349, elect 59, commit 2, client 13), extra terms 0
+trial  64: leader 2 killed, 1 took over in 410 ms (detect 393, elect 9, commit 3, client 6), extra terms 0
+trial  65: leader 1 killed, 3 took over in 681 ms (detect 474, elect 190, commit 3, client 14), extra terms 0
+trial  66: leader 3 killed, 1 took over in 867 ms (detect 713, elect 81, commit 2, client 70), extra terms 0
+trial  67: leader 1 killed, 3 took over in 684 ms (detect 329, elect 347, commit 1, client 7), extra terms 0
+trial  68: leader 3 killed, 2 took over in 461 ms (detect 304, elect 129, commit 3, client 25), extra terms 0
+trial  69: leader 2 killed, 3 took over in 709 ms (detect 307, elect 256, commit 4, client 142), extra terms 0
+trial  70: leader 3 killed, 1 took over in 570 ms (detect 527, elect 5, commit 2, client 36), extra terms 0
+trial  71: leader 1 killed, 3 took over in 591 ms (detect 304, elect 275, commit 3, client 9), extra terms 0
+trial  72: leader 3 killed, 2 took over in 456 ms (detect 323, elect 23, commit 3, client 107), extra terms 0
+trial  73: leader 2 killed, 1 took over in 652 ms (detect 592, elect 6, commit 2, client 52), extra terms 0
+trial  74: leader 1 killed, 2 took over in 514 ms (detect 493, elect 6, commit 2, client 13), extra terms 0
+trial  75: leader 2 killed, 1 took over in 598 ms (detect 530, elect 5, commit 3, client 60), extra terms 0
+trial  76: leader 1 killed, 2 took over in 622 ms (detect 597, elect 5, commit 3, client 17), extra terms 0
+trial  77: leader 2 killed, 3 took over in 588 ms (detect 418, elect 146, commit 3, client 21), extra terms 0
+trial  78: leader 3 killed, 2 took over in 613 ms (detect 361, elect 249, commit 0, client 3), extra terms 0
+trial  79: leader 2 killed, 3 took over in 686 ms (detect 474, elect 81, commit 3, client 128), extra terms 0
+trial  80: leader 3 killed, 2 took over in 486 ms (detect 407, elect 13, commit 2, client 63), extra terms 0
+trial  81: leader 2 killed, 3 took over in 496 ms (detect 349, elect 138, commit 3, client 6), extra terms 0
+trial  82: leader 3 killed, 1 took over in 664 ms (detect 584, elect 6, commit 5, client 69), extra terms 0
+trial  83: leader 1 killed, 2 took over in 527 ms (detect 516, elect 5, commit 3, client 3), extra terms 0
+trial  84: leader 2 killed, 1 took over in 579 ms (detect 564, elect 6, commit 2, client 7), extra terms 0
+trial  85: leader 1 killed, 3 took over in 521 ms (detect 426, elect 29, commit 3, client 63), extra terms 0
+trial  86: leader 3 killed, 1 took over in 473 ms (detect 388, elect 5, commit 3, client 77), extra terms 0
+trial  87: leader 1 killed, 2 took over in 401 ms (detect 378, elect 5, commit 3, client 15), extra terms 0
+trial  88: leader 2 killed, 3 took over in 653 ms (detect 316, elect 287, commit 1, client 48), extra terms 0
+trial  89: leader 3 killed, 1 took over in 553 ms (detect 511, elect 6, commit 2, client 34), extra terms 0
+trial  90: leader 1 killed, 3 took over in 416 ms (detect 371, elect 20, commit 2, client 24), extra terms 0
+trial  91: leader 3 killed, 2 took over in 602 ms (detect 360, elect 195, commit 3, client 45), extra terms 0
+trial  92: leader 2 killed, 1 took over in 476 ms (detect 435, elect 5, commit 2, client 35), extra terms 0
+trial  93: leader 1 killed, 2 took over in 527 ms (detect 456, elect 6, commit 2, client 64), extra terms 0
+trial  94: leader 2 killed, 3 took over in 581 ms (detect 491, elect 83, commit 3, client 4), extra terms 0
+trial  95: leader 3 killed, 2 took over in 400 ms (detect 370, elect 6, commit 2, client 21), extra terms 0
+trial  96: leader 2 killed, 1 took over in 438 ms (detect 414, elect 12, commit 2, client 10), extra terms 0
+trial  97: leader 1 killed, 3 took over in 504 ms (detect 419, elect 63, commit 2, client 20), extra terms 0
+trial  98: leader 3 killed, 2 took over in 1216 ms (detect 359, elect 606, commit 3, client 248), extra terms 0
+trial  99: leader 2 killed, 3 took over in 553 ms (detect 333, elect 148, commit 3, client 69), extra terms 0
+trial 100: leader 3 killed, 1 took over in 568 ms (detect 505, elect 6, commit 2, client 56), extra terms 0
+trial 101: leader 1 killed, 2 took over in 984 ms (detect 571, elect 354, commit 3, client 56), extra terms 0
+trial 102: leader 2 killed, 3 took over in 422 ms (detect 373, elect 13, commit 3, client 33), extra terms 0
+trial 103: leader 3 killed, 1 took over in 495 ms (detect 386, elect 5, commit 3, client 101), extra terms 0
+trial 104: leader 1 killed, 3 took over in 460 ms (detect 309, elect 135, commit 5, client 10), extra terms 0
+trial 105: leader 3 killed, 1 took over in 593 ms (detect 582, elect 6, commit 2, client 3), extra terms 0
+trial 106: leader 1 killed, 3 took over in 464 ms (detect 437, elect 20, commit 3, client 4), extra terms 0
+trial 107: leader 3 killed, 1 took over in 722 ms (detect 298, elect 393, commit 3, client 28), extra terms 0
+trial 108: leader 1 killed, 3 took over in 527 ms (detect 490, elect 28, commit 2, client 7), extra terms 0
+trial 109: leader 3 killed, 1 took over in 524 ms (detect 481, elect 6, commit 2, client 35), extra terms 0
+trial 110: leader 1 killed, 3 took over in 759 ms (detect 555, elect 174, commit 2, client 27), extra terms 0
+trial 111: leader 3 killed, 2 took over in 582 ms (detect 345, elect 114, commit 2, client 121), extra terms 0
+trial 112: leader 2 killed, 3 took over in 991 ms (detect 358, elect 528, commit 2, client 104), extra terms 0
+trial 113: leader 3 killed, 1 took over in 618 ms (detect 603, elect 5, commit 2, client 8), extra terms 0
+trial 114: leader 1 killed, 3 took over in 591 ms (detect 505, elect 70, commit 2, client 14), extra terms 0
+trial 115: leader 3 killed, 2 took over in 584 ms (detect 403, elect 123, commit 40, client 18), extra terms 0
+trial 116: leader 2 killed, 1 took over in 925 ms (detect 455, elect 452, commit 3, client 15), extra terms 0
+trial 117: leader 1 killed, 2 took over in 385 ms (detect 369, elect 6, commit 3, client 7), extra terms 0
+trial 118: leader 2 killed, 1 took over in 626 ms (detect 558, elect 5, commit 3, client 60), extra terms 0
+trial 119: leader 1 killed, 2 took over in 603 ms (detect 585, elect 6, commit 2, client 10), extra terms 0
+trial 120: leader 2 killed, 1 took over in 612 ms (detect 457, elect 88, commit 2, client 65), extra terms 0
+trial 121: leader 1 killed, 3 took over in 503 ms (detect 302, elect 131, commit 3, client 68), extra terms 0
+trial 122: leader 3 killed, 1 took over in 486 ms (detect 472, elect 6, commit 2, client 6), extra terms 0
+trial 123: leader 1 killed, 3 took over in 600 ms (detect 378, elect 142, commit 75, client 5), extra terms 0
+trial 124: leader 3 killed, 1 took over in 493 ms (detect 474, elect 7, commit 2, client 10), extra terms 0
+trial 125: leader 1 killed, 3 took over in 489 ms (detect 371, elect 93, commit 22, client 3), extra terms 0
+trial 126: leader 3 killed, 1 took over in 601 ms (detect 516, elect 35, commit 4, client 46), extra terms 0
+trial 127: leader 1 killed, 2 took over in 624 ms (detect 599, elect 5, commit 3, client 17), extra terms 0
+trial 128: leader 2 killed, 1 took over in 708 ms (detect 670, elect 6, commit 3, client 29), extra terms 0
+trial 129: leader 1 killed, 2 took over in 678 ms (detect 600, elect 5, commit 3, client 70), extra terms 0
+trial 130: leader 2 killed, 3 took over in 401 ms (detect 325, elect 59, commit 3, client 14), extra terms 0
+trial 131: leader 3 killed, 2 took over in 603 ms (detect 360, elect 235, commit 2, client 7), extra terms 0
+trial 132: leader 2 killed, 1 took over in 603 ms (detect 589, elect 5, commit 3, client 6), extra terms 0
+trial 133: leader 1 killed, 3 took over in 588 ms (detect 512, elect 71, commit 2, client 3), extra terms 0
+trial 134: leader 3 killed, 2 took over in 467 ms (detect 434, elect 10, commit 2, client 21), extra terms 0
+trial 135: leader 2 killed, 1 took over in 578 ms (detect 466, elect 6, commit 2, client 104), extra terms 0
+trial 136: leader 1 killed, 3 took over in 499 ms (detect 457, elect 24, commit 3, client 15), extra terms 0
+trial 137: leader 3 killed, 1 took over in 636 ms (detect 501, elect 6, commit 2, client 127), extra terms 0
+trial 138: leader 1 killed, 3 took over in 697 ms (detect 469, elect 102, commit 123, client 4), extra terms 0
+trial 139: leader 3 killed, 2 took over in 607 ms (detect 357, elect 236, commit 2, client 12), extra terms 0
+trial 140: leader 2 killed, 3 took over in 600 ms (detect 484, elect 76, commit 2, client 38), extra terms 0
+trial 141: leader 3 killed, 2 took over in 629 ms (detect 333, elect 291, commit 1, client 3), extra terms 0
+trial 142: leader 2 killed, 1 took over in 625 ms (detect 570, elect 6, commit 2, client 47), extra terms 0
+trial 143: leader 1 killed, 2 took over in 553 ms (detect 514, elect 33, commit 0, client 5), extra terms 0
+trial 144: leader 2 killed, 3 took over in 957 ms (detect 426, elect 266, commit 3, client 262), extra terms 0
+trial 145: leader 3 killed, 2 took over in 584 ms (detect 476, elect 12, commit 2, client 95), extra terms 0
+trial 146: leader 2 killed, 1 took over in 572 ms (detect 557, elect 11, commit 0, client 5), extra terms 0
+trial 147: leader 1 killed, 3 took over in 364 ms (detect 324, elect 34, commit 2, client 4), extra terms 0
+trial 148: leader 3 killed, 2 took over in 627 ms (detect 385, elect 172, commit 3, client 66), extra terms 0
+trial 149: leader 2 killed, 1 took over in 442 ms (detect 413, elect 6, commit 2, client 21), extra terms 0
+trial 150: leader 1 killed, 2 took over in 653 ms (detect 580, elect 16, commit 2, client 55), extra terms 0
+trial 151: leader 2 killed, 1 took over in 546 ms (detect 513, elect 6, commit 3, client 24), extra terms 0
+trial 152: leader 1 killed, 3 took over in 762 ms (detect 469, elect 124, commit 163, client 7), extra terms 0
+trial 153: leader 3 killed, 1 took over in 895 ms (detect 535, elect 342, commit 2, client 15), extra terms 0
+trial 154: leader 1 killed, 3 took over in 402 ms (detect 383, elect 10, commit 2, client 7), extra terms 0
+trial 155: leader 3 killed, 2 took over in 626 ms (detect 471, elect 82, commit 2, client 72), extra terms 0
+trial 156: leader 2 killed, 1 took over in 608 ms (detect 582, elect 6, commit 2, client 19), extra terms 0
+trial 157: leader 1 killed, 2 took over in 392 ms (detect 381, elect 6, commit 2, client 3), extra terms 0
+trial 158: leader 2 killed, 1 took over in 877 ms (detect 303, elect 560, commit 2, client 12), extra terms 0
+trial 159: leader 1 killed, 2 took over in 485 ms (detect 456, elect 6, commit 2, client 20), extra terms 0
+trial 160: leader 2 killed, 1 took over in 947 ms (detect 297, elect 604, commit 3, client 43), extra terms 0
+trial 161: leader 1 killed, 3 took over in 545 ms (detect 312, elect 193, commit 3, client 37), extra terms 0
+trial 162: leader 3 killed, 2 took over in 562 ms (detect 343, elect 199, commit 3, client 17), extra terms 0
+trial 163: leader 2 killed, 1 took over in 540 ms (detect 489, elect 19, commit 2, client 31), extra terms 0
+trial 164: leader 1 killed, 3 took over in 1278 ms (detect 757, elect 502, commit 3, client 16), extra terms 0
+trial 165: leader 3 killed, 2 took over in 725 ms (detect 544, elect 139, commit 3, client 39), extra terms 0
+trial 166: leader 2 killed, 1 took over in 669 ms (detect 589, elect 6, commit 2, client 72), extra terms 0
+trial 167: leader 1 killed, 2 took over in 784 ms (detect 583, elect 5, commit 190, client 6), extra terms 0
+trial 168: leader 2 killed, 1 took over in 637 ms (detect 581, elect 6, commit 2, client 48), extra terms 0
+trial 169: leader 1 killed, 3 took over in 279 ms (detect 245, elect 23, commit 3, client 7), extra terms 0
+trial 170: leader 3 killed, 2 took over in 624 ms (detect 509, elect 108, commit 2, client 5), extra terms 0
+trial 171: leader 2 killed, 3 took over in 698 ms (detect 436, elect 240, commit 3, client 18), extra terms 0
+trial 172: leader 3 killed, 2 took over in 1381 ms (detect 659, elect 714, commit 2, client 6), extra terms 0
+trial 173: leader 2 killed, 1 took over in 596 ms (detect 556, elect 6, commit 2, client 32), extra terms 0
+trial 174: leader 1 killed, 2 took over in 1213 ms (detect 313, elect 446, commit 445, client 9), extra terms 0
+trial 175: leader 2 killed, 3 took over in 611 ms (detect 502, elect 64, commit 3, client 42), extra terms 0
+trial 176: leader 3 killed, 2 took over in 470 ms (detect 415, elect 48, commit 2, client 5), extra terms 0
+trial 177: leader 2 killed, 1 took over in 597 ms (detect 522, elect 6, commit 2, client 67), extra terms 0
+trial 178: leader 1 killed, 2 took over in 616 ms (detect 506, elect 90, commit 3, client 17), extra terms 0
+trial 179: leader 2 killed, 1 took over in 520 ms (detect 463, elect 50, commit 1, client 7), extra terms 0
+trial 180: leader 1 killed, 2 took over in 497 ms (detect 447, elect 43, commit 1, client 6), extra terms 0
+trial 181: leader 2 killed, 1 took over in 695 ms (detect 664, elect 6, commit 3, client 22), extra terms 0
+trial 182: leader 1 killed, 3 took over in 574 ms (detect 334, elect 143, commit 3, client 95), extra terms 0
+trial 183: leader 3 killed, 2 took over in 609 ms (detect 339, elect 265, commit 2, client 3), extra terms 0
+trial 184: leader 2 killed, 1 took over in 981 ms (detect 352, elect 495, commit 5, client 128), extra terms 0
+trial 185: leader 1 killed, 2 took over in 813 ms (detect 566, elect 229, commit 3, client 15), extra terms 0
+trial 186: leader 2 killed, 3 took over in 610 ms (detect 377, elect 193, commit 2, client 37), extra terms 0
+trial 187: leader 3 killed, 1 took over in 974 ms (detect 407, elect 496, commit 2, client 70), extra terms 0
+trial 188: leader 1 killed, 3 took over in 428 ms (detect 302, elect 111, commit 2, client 13), extra terms 0
+trial 189: leader 3 killed, 2 took over in 709 ms (detect 441, elect 264, commit 1, client 4), extra terms 0
+trial 190: leader 2 killed, 1 took over in 687 ms (detect 596, elect 6, commit 2, client 84), extra terms 0
+trial 191: leader 1 killed, 2 took over in 1031 ms (detect 571, elect 6, commit 2, client 453), extra terms 0
+trial 192: leader 2 killed, 3 took over in 599 ms (detect 320, elect 269, commit 2, client 8), extra terms 0
+trial 193: leader 3 killed, 2 took over in 596 ms (detect 516, elect 28, commit 2, client 51), extra terms 0
+trial 194: leader 2 killed, 1 took over in 613 ms (detect 556, elect 50, commit 1, client 6), extra terms 0
+trial 195: leader 1 killed, 2 took over in 491 ms (detect 460, elect 5, commit 3, client 24), extra terms 0
+trial 196: leader 2 killed, 1 took over in 587 ms (detect 369, elect 50, commit 2, client 166), extra terms 0
+trial 197: leader 1 killed, 2 took over in 564 ms (detect 552, elect 6, commit 2, client 4), extra terms 0
+trial 198: leader 2 killed, 1 took over in 943 ms (detect 268, elect 588, commit 3, client 84), extra terms 0
+trial 199: leader 1 killed, 2 took over in 541 ms (detect 513, elect 5, commit 3, client 20), extra terms 0
+trial 200: leader 2 killed, 3 took over in 667 ms (detect 506, elect 93, commit 2, client 65), extra terms 0
+failover over 200 kills: p50 596 ms, p95 991, p99 1222, max 1381; elections needing more than one term: 0
+{
+ "keys": 1000000,
+ "value_bytes": 100,
+ "load_seconds": 8.145270965,
+ "files_per_level": [
+  3,
+  5,
+  52,
+  0,
+  0,
+  0,
+  0
+ ],
+ "write_amp": 6.382221769911505,
+ "space_amp": 1.0708773362831858,
+ "read_present": {
+  "count": 20000,
+  "mean_ms": 0.004,
+  "p50_ms": 0.004,
+  "p95_ms": 0.008,
+  "p99_ms": 0.021,
+  "p999_ms": 0.088,
+  "max_ms": 0.197
+ },
+ "read_absent": {
+  "count": 20000,
+  "mean_ms": 0,
+  "p50_ms": 0,
+  "p95_ms": 0,
+  "p99_ms": 0.004,
+  "p999_ms": 0.01,
+  "max_ms": 0.182
+ },
+ "blocks_per_absent_lookup": 0.03735,
+ "blocks_per_absent_lookup_no_bloom": 4.53725,
+ "tables_probed_per_absent_lookup": 4.52585
+}
+loaded 100000 items in 15s
+restart of follower 3 with 109 MB: ready in 0.12 s
+follower 3, down for 30,000 writes, caught up through InstallSnapshot (index 122223) in 3.23 s
+{
+ "rig": {
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "cores": 4,
+  "gomaxprocs": 4,
+  "ram_gb": 15.6,
+  "disk": "/dev/root ext4 145G 59G 86G 41% /",
+  "os": "Linux 7.0.0-1020-azure x86_64",
+  "go": "go1.24.13",
+  "commit": "8eb87e2",
+  "fsync_probe": {
+   "count": 1000,
+   "mean_ms": 0.22,
+   "p50_ms": 0.203,
+   "p95_ms": 0.245,
+   "p99_ms": 0.402,
+   "p999_ms": 2.256,
+   "max_ms": 7.489
+  },
+  "taken": "2026-11-28T19:39:13Z"
+ },
+ "items": 100000,
+ "flags": "--inject-peer-delay=500us --snapshot-threshold=10000",
+ "data_bytes_per_node": 114673632,
+ "restart_seconds": 0.12434315,
+ "snapshot_seconds": 3.233339645,
+ "snap_index_installed": 122223
+}
+done: results/m13-reference

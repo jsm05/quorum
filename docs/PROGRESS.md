@@ -21,8 +21,13 @@ Updated at the end of every build session. The next session starts by reading th
 | M13 | Benchmarks and three optimisations | done | 2026-11-20 | six optimisations, each with a green 10,000-seed and 15-bug suite; peak 729 to 1,944 writes/s, p99 2,040 to 46 ms at 365/s (workspace); see `results/m13/` |
 | M14 | Results, write-up, demo | done | 2026-11-20 | v1.0.0; Tier 2 100 of 100 Ok (4,302,581 operations, 894 faults), see `results/m14-chaos.md` |
 | M15 | Snapshot streaming (fixes the M13 cascade) | done | 2026-11-27 | 10,000/10,000 Ok and 15/15 on `2866091`; snapshot of 100 MB 66 s to 4.0 s, 1.1 GB in 39 s; W3 completes at the full preload; see `results/m15/README.md` |
+| M16 | Batching on the loop and overload | done | 2026-11-28 | 4-vCPU peak 1,809 to 4,445 writes/s; slow-disk collapse fixed; 100/100 real-process runs Ok; see `results/m16/README.md` |
 
-## Current state (end of session 7, 2026-11-27: M15)
+## Current state (session 8, 2026-11-28: M16)
+
+The 4-vCPU reference run (GitHub-hosted runner, `bench` workflow) showed the same peak as 2 vCPU and a p99 of seconds; a laptop with a slow disk collapsed at 512 sessions. M16 measured the cause first (0.99 follower fsyncs per entry), batched everything queued on the server loop, and stopped proposing stale requests. Reference rerun: peak 1,809 to 4,445 writes/s at 3 nodes, 1,388 to 3,179 at 5. Real-process campaign 100 of 100 Ok. Open: the p99 tail on the runner (0.2 to 1.9 s at half load, varying run to run), and the longest follower loop turn after batching (about 800 ms once).
+
+## Session 7 (2026-11-27: M15)
 
 M15 fixed the snapshot cascade: windowed, named transfers streamed from a pinned engine iterator into a new engine on the follower, a transfer that keeps its snapshot, and a log floor. The reproduction test failed on v1.0.0 and passes now. The first fault suite on the fix failed on two seeds; the three bugs behind them were fixed with tests and the suite rerun from the start. Real-process campaign on the M15 code: 100 of 100 Ok, 3,490,937 operations, 890 faults. Code tagged `v1.1.0` (the owner pushes the tag).
 

@@ -1,6 +1,6 @@
 # Resume bullets
 
-Three drafts. Every number links to `results/` at `v1.1.0`. Performance numbers
+Every number links to `results/` at `v1.2.0`. Performance numbers
 are from a 2-vCPU test machine; say so if asked.
 
 - Built Quorum, a replicated key-value store in Go from scratch (Raft, an LSM storage engine, DynamoDB-style conditional writes, an idempotent client), with 0 linearizability violations across 10,000 simulated fault runs (16.6M operations, 313k injected crashes, torn writes and partitions) and 100 real-process chaos runs (3.5M operations).
@@ -16,3 +16,7 @@ Shorter versions, if space is tight:
 Optional fourth bullet, about M15:
 
 - Found and fixed a snapshot bug that left a lagging replica unable to catch up past a few hundred MB: streamed, windowed transfers took a 100 MB catch-up from 66 s to 4 s and made 1 GB recoverable (39 s); the fault suite caught 3 more bugs in the fix before it shipped.
+
+Optional bullet, about M16 (the strongest performance story):
+
+- Benchmarked on a 4-vCPU reference machine, found that followers paid one disk sync per replication message, and batched the server's event loop: peak throughput 1,809 to 4,445 writes/s (2.5x) on the same machine, and an overload collapse to 0 writes/s on a slow disk fixed (3,471 writes/s at 512 clients), re-verified by 100 real-process fault runs.

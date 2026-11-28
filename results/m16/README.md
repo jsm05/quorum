@@ -86,3 +86,31 @@ with 3 nodes and 30 with 5, 45 s each. **100 of 100 Ok**, 4,340,836 operations
 checked, all definite, 884 faults. On the same seeds and the same workspace,
 M15 checked 3,490,937 operations, so 24% more work got done under the same
 faults. Raw: `chaos.jsonl`.
+
+## Reference rerun (4-vCPU GitHub-hosted runner)
+
+`../m16-reference/bench.log` (workflow `bench`, run 46166587389, code
+`8eb87e2`), against `../m13-reference/` (v1.1.0 code, same runner type):
+
+| | v1.1.0 | M16 |
+|---|---|---|
+| Peak, W1, 3 nodes, D | 1,809 | 4,445 |
+| Peak, W1, 3 nodes, L | 1,897 | 4,488 |
+| Peak, W1, 5 nodes, D | 1,388 | 3,179 |
+| Peak, W1, 5 nodes, L | 1,234 | 3,300 |
+| Peak, W2 (ops/s), 3 nodes | 3,056 | 6,625 |
+| Peak, W3, 3 nodes | 1,923 | 3,356 |
+| Batch cap 1 (A1), 3 nodes | 1,887 | 1,924 |
+
+With batching working, group commit is now worth 2.3x (4,445 against 1,924
+with batch cap 1); before M16 it was worth nothing.
+
+The tail did not follow. Open-loop p99 at 50% of the new peak (2,222/s, 3
+nodes): 1,860, 204 and 1,122 ms in the three runs; at 25% (1,111/s, close to
+v1.1.0's 50% of 905/s): 457, 905 and 473 ms, against 578 ms before. 5 nodes at
+50% (1,590/s): 1,696, 367 and 9,110 ms. The spread between identical runs is
+larger than the difference between versions, and the runner's own fsync has a
+p99 of 62 ms; on the workspace the same code has a p99 of 28 ms at 887/s. The
+tail on this runner is the open problem now.
+
+Failover: p50 596 ms, p99 1,222 ms. Snapshot catch-up for 109 MB: 3.2 s.

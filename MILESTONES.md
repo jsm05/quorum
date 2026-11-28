@@ -630,7 +630,7 @@ go version    # go1.24.x is installed
 - [x] Tests that fail before the change: followers batch queued messages; stale requests are not proposed.
 - [x] Before and after on one binary with ablation switches, on a fast and a slow disk.
 - [x] Real-process campaign green on the shipping code.
-- [ ] Reference rerun on the 4-vCPU runner (the `bench` workflow).
+- [x] Reference rerun on the 4-vCPU runner (the `bench` workflow): peak 1,809 to 4,445 writes/s.
 
 ---
 
