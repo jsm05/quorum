@@ -18,13 +18,17 @@ jobs:
       - name: Machine
         run: nproc; free -g; df -h .; lscpu | head -20
       - name: make bench-reference
-        run: make bench-reference 2>&1 | tee bench.log
+        # A folder that is not committed, so nothing from an earlier run
+        # ends up in the artifact.
+        env:
+          BENCH_OUT: results/run
+        run: make bench-reference 2>&1 | tee results-bench.log
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: bench-reference
           path: |
-            results/m13-reference/
-            bench.log
+            results/run/
+            results-bench.log
           retention-days: 30

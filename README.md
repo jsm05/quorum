@@ -21,7 +21,7 @@ Every optimisation in M13 and the M15 fix had to pass the full 10,000-seed run a
 
 ### Performance
 
-Reference runs on a GitHub-hosted runner (AMD EPYC 9V74, **4 vCPU**, 16 GB, the runner's cloud disk: fsync p50 0.28 ms, p99 62 ms), full EVAL durations (20 s warm-up, 60 s closed-loop and 120 s open-loop runs, 3 repetitions). All nodes and the load generator share the machine. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. Before is v1.1.0, after is M16 ([before](results/m13-reference/README.md), [after](results/m16-reference/bench.log), [what changed](results/m16/README.md)).
+Reference runs on a GitHub-hosted runner (AMD EPYC 9V74, **4 vCPU**, 16 GB, the runner's cloud disk: fsync p50 0.26 to 0.28 ms, with outliers of 50 to 130 ms), full EVAL durations (20 s warm-up, 60 s closed-loop and 120 s open-loop runs, 3 repetitions). All nodes and the load generator share the machine. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. Before is v1.1.0, after is M16 ([before](results/m13-reference/README.md), [after](results/m16-reference/README.md), [what changed](results/m16/README.md)).
 
 | | v1.1.0 | M16 |
 |---|---|---|
@@ -31,6 +31,7 @@ Reference runs on a GitHub-hosted runner (AMD EPYC 9V74, **4 vCPU**, 16 GB, the 
 | p50 / p99 write latency at about 1,000 writes/s, 3 nodes | 3.9 ms / 578 ms | 8.0 ms / 473 ms |
 | p50 / p99 write latency at 50% of peak, 3 nodes | 3.9 ms / 578 ms (905/s) | 6.9 ms / 1,122 ms (2,222/s) |
 | p50 / p99 write latency at 50% of peak, 5 nodes | 39.7 ms / 4,489 ms (694/s) | 12.9 ms / 1,696 ms (1,590/s) |
+| p50 / p99 linearizable read latency at 50% of peak (W2, 3 nodes) | 17.3 ms / 2,310 ms | 5.0 ms / 514 ms |
 
 | Failover after `kill -9` of the leader (200 trials, 3 nodes) | p50 | p99 |
 |---|---|---|
@@ -41,7 +42,7 @@ Reference runs on a GitHub-hosted runner (AMD EPYC 9V74, **4 vCPU**, 16 GB, the 
 | About 100 MB of state | 66 s | 3.2 s |
 | About 1.1 GB of state | never caught up | 39 s (2 vCPU) |
 
-Throughput is fixed: followers used to pay one fsync per message from the leader, and now everything queued shares one (M16). The tail is not: p99 at half load still swings between 0.2 and 1.9 s from one run to the next on this runner, while the same code on the 2-vCPU workspace's faster disk has a p99 of 28 ms at 887 writes/s. The runner's own fsync p99 is 62 ms; finding the rest is the next piece of work.
+Throughput is fixed: followers used to pay one fsync per message from the leader, and now everything queued shares one (M16). The tail is not: p99 at half load still swings between 0.2 and 1.9 s from one run to the next on this runner, while the same code on the 2-vCPU workspace's faster disk has a p99 of 28 ms at 887 writes/s. The runner's own fsync has outliers of 50 to 130 ms; finding the rest is the next piece of work.
 
 What M13's profiling and six optimisations did, at the same offered load (365 writes/s, 3 nodes):
 

@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export GOTOOLCHAIN=${GOTOOLCHAIN:-local}
-R=results/m13-reference
+R=${BENCH_OUT:-results/m13-reference}
 mkdir -p "$R" bin
 go build -o bin/quorumd ./cmd/quorumd
 go build -o bin/quorum-bench ./cmd/quorum-bench
