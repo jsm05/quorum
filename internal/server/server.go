@@ -33,9 +33,12 @@ type Config struct {
 	RequestTimeout time.Duration // how long a request waits for its result [5s]
 	// MaxQueueWait: a request that waited longer than this for the loop is
 	// answered 503 without being proposed [1s, the client's attempt timeout:
-	// by then the client has retried]. M16.
+	// by then the client has retried; negative: never]. M16.
 	MaxQueueWait time.Duration
-	Logger       *slog.Logger
+	// NoPeerBatch turns off batching of peer messages and timers on the
+	// loop (ablation of M16; client requests are still batched).
+	NoPeerBatch bool
+	Logger      *slog.Logger
 
 	// MaxBatch caps how many queued requests share one loop turn, and so
 	// one fsync [256]. 1 turns group commit off (ablation A1).
@@ -198,7 +201,11 @@ func (s *Server) loop() {
 			return
 		case fn := <-s.events:
 			turn = time.Now()
-			s.node.Batch(func() { fn(); s.takeQueued() })
+			if s.cfg.NoPeerBatch {
+				fn()
+			} else {
+				s.node.Batch(func() { fn(); s.takeQueued() })
+			}
 		case r := <-s.reqs:
 			turn = time.Now()
 			s.node.Batch(func() { s.handle(r); s.takeQueued() })
@@ -215,9 +222,13 @@ func (s *Server) loop() {
 // paid one fsync per AppendEntries, and after a single slow fsync it stayed
 // behind for as long as the stall had lasted.
 func (s *Server) takeQueued() {
+	events := s.events
+	if s.cfg.NoPeerBatch {
+		events = nil // a nil channel is never ready
+	}
 	for i := 1; i < s.cfg.MaxBatch; i++ {
 		select {
-		case fn := <-s.events:
+		case fn := <-events:
 			fn()
 		case r := <-s.reqs:
 			s.handle(r)
