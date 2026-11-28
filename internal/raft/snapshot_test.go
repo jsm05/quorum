@@ -340,3 +340,44 @@ func TestReorderedSnapshotAckIsIgnored(t *testing.T) {
 		t.Fatalf("after a reordered ack: opened %d streams, window starts at %d; want 1 and 2", opened, pr.sbase)
 	}
 }
+
+// A follower that already has the snapshot's last entry keeps the entries
+// after it (Raft paper Figure 13, step 6). It may have acknowledged them,
+// and the leader counts on that: found by the real-process campaign (seed
+// 47), where a follower acked entries up to 20,009 while a snapshot at 20,007
+// was in flight, dropped them on install, and the leader then took every
+// rejection as stale and never sent them again.
+func TestSnapshotKeepsEntriesAfterIt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		snapTerm uint64
+		wantLast uint64
+	}{
+		{"same term at the snapshot index: keep the tail", 2, 12},
+		{"different term: replace the log", 3, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := voter(2, None)
+			var ents []Entry
+			for i := uint64(1); i <= 12; i++ {
+				ents = append(ents, Entry{Index: i, Term: 2})
+			}
+			r.Step(Message{Type: MsgApp, From: 2, Term: 2, Index: 0, LogTerm: 0, Entries: ents, Commit: 5})
+			r.Advance(r.Ready())
+			r.Step(Message{Type: MsgSnap, From: 2, Term: 2, Snapshot: &SnapshotChunk{Index: 10, Term: tc.snapTerm, Stream: 1, Seq: 0, Last: true, Data: []byte("s")}})
+			rd := r.Ready()
+			if rd.Snapshot == nil || rd.Snapshot.Meta.Index != 10 {
+				t.Fatalf("Ready snapshot %+v, want the one at 10 to install", rd.Snapshot)
+			}
+			r.Advance(rd)
+			st := r.Status()
+			if st.LastIndex != tc.wantLast || st.SnapIndex != 10 || st.Commit != 10 || st.Applied != 10 {
+				t.Fatalf("after install: last %d, snap %d, commit %d, applied %d; want last %d, snap/commit/applied 10",
+					st.LastIndex, st.SnapIndex, st.Commit, st.Applied, tc.wantLast)
+			}
+			if tc.wantLast == 12 && st.Stabled != 12 {
+				t.Fatalf("stabled %d, want 12: the kept entries were already durable", st.Stabled)
+			}
+		})
+	}
+}
