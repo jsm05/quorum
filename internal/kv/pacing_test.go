@@ -12,7 +12,7 @@ import (
 // turn, and since M16 a turn can apply 256 entries. A fixed 64 KiB step per
 // turn then falls behind the writes, L0 fills up, and a write runs whole
 // compactions inside Apply: 400 to 900 ms loop turns at peak, measured on
-// the workspace, and the p99 tail on the 4-vCPU runner. Compaction must
+// the 2-vCPU build VM, and the p99 tail on the 4-vCPU runner. Compaction must
 // keep pace with what was written, so no write ever stalls.
 func TestCompactionKeepsPaceWithBatchedWrites(t *testing.T) {
 	opts := lsm.Options{MemtableSize: 64 << 10, BaseLevelSize: 256 << 10, TableSize: 64 << 10, DisableWAL: true, ManualMaintenance: true}

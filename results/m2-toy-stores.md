@@ -1,6 +1,6 @@
 # M2: simulator results on toy stores
 
-Code commit: `3ad9397`. Go 1.24.7, chat workspace (2 shared vCPUs). Default run shape: 60 s of faults, 15 s quiesce, 8 clients, 5 keys, 1 to 10 ms network delay.
+Code commit: `3ad9397`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs). Default run shape: 60 s of faults, 15 s quiesce, 8 clients, 5 keys, 1 to 10 ms network delay.
 
 ## Broken primary-backup store, no faults (control)
 

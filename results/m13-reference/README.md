@@ -54,7 +54,7 @@ p50 1.8 ms, and the laptop slept for 11 hours in the middle, so it is not used.
 
 ## What it says
 
-1. **Not CPU-bound.** Twice the CPUs of the M13 workspace gave the same peak
+1. **Not CPU-bound.** Twice the CPUs of the M13 build VM gave the same peak
    (1,809 vs 1,774), and the leader's profile at peak shows 16.1 s of CPU in
    30.2 s, about half a core, with the event loop at about a fifth of a core.
    34% of the leader's CPU is syscalls (socket writes, fsync).

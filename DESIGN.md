@@ -106,7 +106,7 @@ Assumes a single region, 3 nodes in 3 availability zones, static membership.
 
 **Error budget arithmetic.** 99.95% of a 730-hour month leaves 21.9 minutes of unavailability. At 2 s per failover that is about 650 leader failovers per month. So failover speed is not what burns the budget. Operator mistakes, bad deploys and capacity incidents are, and those are exactly the parts a managed service takes off your hands (section 12).
 
-**What I am not claiming.** Availability over months cannot be measured in a portfolio project. The availability SLO is a design target. Everything else in the table has a measurement method in EVAL_AND_METRICS.md.
+**What I am not claiming.** Availability over months cannot be measured in a project like this. The availability SLO is a design target. Everything else in the table has a measurement method in EVAL_AND_METRICS.md.
 
 ## 6. Why strong consistency for money
 
@@ -200,7 +200,7 @@ internal/
   sim/            simulator, network, nemesis, sim client
   check/          history recorder, Porcupine model, invariants
   bugs/           planted-bug switches (build tag `quorum_bugs`)
-docs/             PROGRESS.md, DECISIONS.md, FAILURE_LOG.md (created during build)
+docs/             DECISIONS.md, FAILURE_LOG.md, KNOWN_ISSUES.md
 results/          committed raw results for every headline number
 ```
 
@@ -507,7 +507,7 @@ The honest answer to "should a fintech team build this?" is no. In rough order o
 
 ### 12.1 Cost model
 
-Recomputed at M14 (EVAL 9) with measured inputs. Prices for us-east-1 checked on 20 Nov 2026 from public price trackers that mirror AWS's pages (c7g.large on demand $0.0725/h; gp3 $0.08/GB-month; cross-AZ transfer $0.01/GB in each direction; DynamoDB Standard on demand $0.625 per million write request units, provisioned $0.00065 per WCU-hour). Throughput is the M13 workspace measurement (2 shared vCPUs for all three nodes), so it understates what three real c7g.large instances would sustain.
+Recomputed at M14 (EVAL 9) with measured inputs. Prices for us-east-1 checked on 20 Nov 2026 from public price trackers that mirror AWS's pages (c7g.large on demand $0.0725/h; gp3 $0.08/GB-month; cross-AZ transfer $0.01/GB in each direction; DynamoDB Standard on demand $0.625 per million write request units, provisioned $0.00065 per WCU-hour). Throughput is the M13 build VM measurement (2 shared vCPUs for all three nodes), so it understates what three real c7g.large instances would sustain.
 
 **Quorum, 3 nodes across 3 AZs.**
 
@@ -552,7 +552,7 @@ Fixed: `3 x (0.0725 x 730 + 0.08 x 100) = $182.78/month` (5 nodes: $304.63). Tra
 | On demand | 6,503 M writes/month, about **2,480 writes/s** | about 3,080 writes/s |
 | Provisioned at 70% | 20,670 M writes/month, about **7,870 writes/s** | about 17,350 writes/s |
 
-Both are above what one group sustained here (887 writes/s at 3 nodes, 605 at 5). Even if a real rig sustains several times the workspace number, the provisioned break-even is past the single-group design's reach. **Quorum never breaks even against provisioned DynamoDB inside the capacity of the design**, and a quarter of an engineer is a generous underestimate for running a database. The planning conclusion stands; the measured inputs made the infrastructure even cheaper and the capacity much lower.
+Both are above what one group sustained here (887 writes/s at 3 nodes, 605 at 5). Even if a real rig sustains several times the build VM number, the provisioned break-even is past the single-group design's reach. **Quorum never breaks even against provisioned DynamoDB inside the capacity of the design**, and a quarter of an engineer is a generous underestimate for running a database. The planning conclusion stands; the measured inputs made the infrastructure even cheaper and the capacity much lower.
 
 **What strong consistency itself costs** (independent of who runs it):
 
@@ -565,7 +565,7 @@ Both are above what one group sustained here (887 writes/s at 3 nodes, 605 at 5)
 
 | # | Question | Decide by |
 |---|---|---|
-| Q1 | Reference rig for the performance numbers: a rented 8 vCPU cloud VM with local NVMe for an hour, or my own machine? | Still open after M13: the numbers are labelled workspace smoke numbers and `make bench-reference` reruns everything; the choice of machine is the owner's |
+| Q1 | Reference rig for the performance numbers: a rented 8 vCPU cloud VM with local NVMe for an hour, or my own machine? | Still open after M13: the numbers are labelled build-VM smoke numbers and `make bench-reference` reruns everything; the choice of machine is the owner's |
 | Q2 | Is 60 virtual seconds per simulated run the right length, or do shorter runs with more seeds find more per CPU-second? | M5, measured |
 | Q3 | Keep the string condition parser if M11 runs long? | Closed at M11: kept |
 | Q4 | Run a 3-VM, 3-AZ benchmark as a stretch, to replace injected delay with real network latency? | Not done; stretch goal S4 |
@@ -582,8 +582,8 @@ Each row has its reasoning in [docs/DECISIONS.md](docs/DECISIONS.md) under the m
 | 8.5 | Two fsyncs per write, then A2 and A3 | A2 and A3 shipped, plus A4 to A6 found by profiling; each re-verified by the full fault suite | M13 |
 | 8.7 | Configuration as listed originally | Five M13 defaults added to the table | M13 |
 | 11 | ReadIndex for reads | As planned; W2 shows reads cost about the same as writes | M13 |
-| 12.1 | Assumed throughput and 1.2 KB per follower per write | Measured 887 writes/s sustainable (workspace) and 491 to 4,472 bytes per write to both followers (worst used) | M14, M15 |
-| 13 | Q1 decided at M13 | Settled at M15/M16: a GitHub-hosted 4-vCPU runner (the `bench` workflow); workspace numbers stay labelled | M13, M16 |
+| 12.1 | Assumed throughput and 1.2 KB per follower per write | Measured 887 writes/s sustainable (build VM) and 491 to 4,472 bytes per write to both followers (worst used) | M14, M15 |
+| 13 | Q1 decided at M13 | Settled at M15/M16: a GitHub-hosted 4-vCPU runner (the `bench` workflow); build-VM numbers stay labelled | M13, M16 |
 | 8.5 | Group commit of client requests | Since M16 every queued item on the loop (peer messages, timers, client requests) shares one batch and fsync; stale requests are not proposed | M16 |
 
 ## 15. References

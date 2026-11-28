@@ -1,6 +1,6 @@
 # M11: real cluster
 
-Code commit: `cc90751`. Go 1.24.7, chat workspace (2 shared vCPUs), all nodes on localhost.
+Code commit: `cc90751`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs), all nodes on localhost.
 
 ## Done-when
 

@@ -1,6 +1,6 @@
 # M12: process-level chaos
 
-Code commit: `7530e10` (quorumd and quorum-chaos built from it). Go 1.24.7, chat workspace: Linux, 2 shared vCPUs, local disk with real fsync, two campaigns running side by side.
+Code commit: `7530e10` (quorumd and quorum-chaos built from it). Go 1.24.7, 2-vCPU build VM: Linux, 2 shared vCPUs, local disk with real fsync, two campaigns running side by side.
 
 ## Done-when
 

@@ -1,6 +1,6 @@
 # M9: compaction, merging iterator, snapshots
 
-Code commit: `41b4e15`. Go 1.24.7, chat workspace (2 shared vCPUs).
+Code commit: `41b4e15`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs).
 
 ## Done-when
 

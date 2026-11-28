@@ -1,6 +1,6 @@
 # M6: Tier A headline, 10,000 seeds
 
-Code commit: `619da84`. Go 1.24.7, chat workspace (2 shared vCPUs). Full stack minus the LSM: Raft with PreVote and CheckQuorum, the WAL on CrashFS, the in-memory key-value state machine with sessions, snapshots and InstallSnapshot, and ReadIndex reads. The LSM replaces the in-memory state machine in M10; this headline is then run again on the full stack.
+Code commit: `619da84`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs). Full stack minus the LSM: Raft with PreVote and CheckQuorum, the WAL on CrashFS, the in-memory key-value state machine with sessions, snapshots and InstallSnapshot, and ReadIndex reads. The LSM replaces the in-memory state machine in M10; this headline is then run again on the full stack.
 
 Run shape (EVAL 2.2): seeds 1 to 10,000. Seed s picks its fault profile by s mod 10 (0-6 `mixed`, 7 `crash-heavy`, 8 `partition-heavy`, 9 `snapshot-heavy` with snapshots every 50 entries, 256-byte chunks and 4 KiB WAL segments) and its cluster size by (s div 10) mod 5 (0-2: 3 nodes, 3-4: 5 nodes). Each run: 60 s of faults, heal, 15 s quiet; 8 clients on 5 keys.
 

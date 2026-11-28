@@ -2,7 +2,7 @@
 
 Code commit: `c5806e2` (quorumd built from it; every later commit up to the
 `v1.0.0` tag changes only docs and results). All six M13 optimisations on, the
-Restore fix in. Go 1.24.7, chat workspace: Linux, 2 shared vCPUs, local disk with
+Restore fix in. Go 1.24.7, 2-vCPU build VM: Linux, 2 shared vCPUs, local disk with
 real fsync, two campaigns running side by side. Same harness and settings as M12
 (`results/m12-chaos.md`).
 

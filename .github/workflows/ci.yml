@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.24 is the version the build sessions use. stable catches anything
+        # 1.24 is the version go.mod targets. stable catches anything
         # that breaks on the current release.
         go: ['1.24.x', 'stable']
     steps:

@@ -54,7 +54,7 @@ Same campaign as M12 and M14 on the M15 code (`327e675`, system code as in
 side by side. **100 of 100 Ok**, 3,490,937 operations checked, all definite,
 890 faults (SIGKILL 118, SIGSTOP 120, isolate 123, minority cut off 135, one-way
 loss 132, delays 128, resets 134). Fewer operations than M14's 4,302,581 on the
-same seeds: the workspace is slower today (see the A/B below). Raw:
+same seeds: the build VM is slower today (see the A/B below). Raw:
 `chaos.jsonl`.
 
 ## Snapshot transfer and recovery

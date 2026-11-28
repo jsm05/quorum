@@ -1,6 +1,6 @@
 # M8: SSTables, bloom filters, flush, manifest
 
-Code commit: `332e714`. Go 1.24.7, chat workspace (2 shared vCPUs).
+Code commit: `332e714`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs).
 
 ## Done-when
 

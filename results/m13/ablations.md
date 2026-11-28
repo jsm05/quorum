@@ -1,10 +1,10 @@
-# M13 ablations (workspace smoke numbers)
+# M13 ablations (build-VM smoke numbers)
 
 Raw data: `ablations.jsonl` (one JSON object per variant, every repetition, rig
 and commit included). Fault suites on the commits that turn each optimisation
 on: `suites/`.
 
-**These are workspace numbers, not reference-rig numbers.** Rig: Intel Xeon @
+**These are build-VM numbers, not reference-rig numbers.** Rig: Intel Xeon @
 2.10 GHz, 2 shared vCPUs, 7.8 GB RAM, ext4 on a virtual disk, Linux 6.18, Go
 1.24.7, fsync probe p50 0.24 ms, p99 0.81 ms. Three nodes and the load generator
 share the 2 vCPUs. Durations are shortened from EVAL 5.3 and 5.4 to fit the

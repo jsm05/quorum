@@ -77,7 +77,7 @@ The summary also reports, across all runs: operation counts by type, the share o
 ### 2.6 Commands and output
 
 ```bash
-# Tier 1 in chunks (each chunk fits the 10-minute command limit in the chat workspace)
+# Tier 1 in chunks (each chunk fits a 10-minute command limit)
 quorum-sim --profile headline --seeds 1-2000     --out results/tier1-$(git rev-parse --short HEAD).jsonl
 quorum-sim --profile headline --seeds 2001-4000  --out results/tier1-$(git rev-parse --short HEAD).jsonl --append
 # ... up to 10000
@@ -172,7 +172,7 @@ Decided at M13 (DESIGN open question Q1). Whatever it is, `quorum-bench rig` rec
 | L (loopback) | No added delay |
 | D (delay) | 0.5 ms added to every peer message in each direction (1 ms round trip), roughly same-region cross-AZ. Built into the transport behind `--inject-peer-delay`. |
 
-Numbers from the chat workspace (2 shared vCPUs) are smoke tests only and are never the README numbers.
+Numbers from the 2-vCPU build VM (2 shared vCPUs) are smoke tests only and are never the README numbers.
 
 ### 5.2 Workloads
 
@@ -224,7 +224,7 @@ Latency (W1, config D, milliseconds):
 | 5 | 50% | 4.6 | 569 | 766 | 831 | 925 |
 | 5 | 75% | 14.8 | 872 | 987 | 1,286 | 1,513 |
 
-Filled with workspace smoke numbers at M13 (2 shared vCPUs, shortened durations; `results/m13/performance.md`). The reference-rig run is `make bench-reference`.
+Filled with build-VM smoke numbers at M13 (2 shared vCPUs, shortened durations; `results/m13/performance.md`). The reference-rig run is `make bench-reference`.
 
 **The README headline for performance** is: peak writes/s and p99 at 50% load, at 3 and 5 nodes, config D, workload W1.
 
@@ -286,7 +286,7 @@ Workspace smoke numbers, `results/m13/failover.json`, `results/m13/performance.m
 
 Engine-only unless noted. Same rig rules.
 
-| Metric | Definition | How | Result (M13, workspace) |
+| Metric | Definition | How | Result (M13, build VM) |
 |---|---|---|---|
 | Bloom false positive rate | false positives / lookups of absent keys | 1,000,000 keys in, 1,000,000 absent keys probed (TEST_SPEC T8.5) | 0.825% (M8) |
 | Bloom benefit | data blocks read per W3 write, filters on vs off | Counter in the read path | 0.037 vs 4.54 blocks per absent-key lookup (engine benchmark, 1,000,000 keys; the W3 suite does not count block reads) |
@@ -305,12 +305,12 @@ Rig assumed: 8 vCPU cloud VM with local NVMe. "Off by" gets filled in at M13 and
 
 | Metric | Prediction | Why I think so | Result | Off by |
 |---|---|---|---|---|
-| Peak W1, 3 nodes, L | 12,000 writes/s | One fsync of about 0.5 ms can carry a batch of 100+, so the bound is CPU in JSON and HTTP | 1,514 (workspace) | −87%. Wrong rig (2 shared vCPUs, not 8) and wrong model: the bound is CPU across all three nodes and the load generator, not the leader's JSON |
-| Peak W1, 3 nodes, D | 11,000 writes/s | Delay adds latency, batching absorbs most of it | 1,774 (workspace) | −84%. Same reasons. Also wrong in direction: D beat L, because the delay makes batches bigger and CPU is the limit |
-| Peak W1, 5 nodes, D | 8,500 writes/s | Leader sends to 4 followers instead of 2 | 1,211 (workspace) | −86%. The 3-to-5 drop was −32%, against −23% predicted |
-| p99 at 50%, 3 nodes, D | 12 ms | 1 ms round trip + 2 fsyncs + queueing | 387 ms (workspace) | 32x. p50 was 3.9 ms, close to the model; the tail is commit wait not explained by fsync or loop turns (results/m13/performance.md) |
-| p99 at 50%, 5 nodes, D | 15 ms | Waits for the second-fastest of four | 766 ms (workspace) | 51x. Same tail |
-| p99.9 at 50%, 3 nodes, D | 40 ms | Garbage collection and compaction stalls | 481 ms (workspace) | 12x |
+| Peak W1, 3 nodes, L | 12,000 writes/s | One fsync of about 0.5 ms can carry a batch of 100+, so the bound is CPU in JSON and HTTP | 1,514 (build VM) | −87%. Wrong rig (2 shared vCPUs, not 8) and wrong model: the bound is CPU across all three nodes and the load generator, not the leader's JSON |
+| Peak W1, 3 nodes, D | 11,000 writes/s | Delay adds latency, batching absorbs most of it | 1,774 (build VM) | −84%. Same reasons. Also wrong in direction: D beat L, because the delay makes batches bigger and CPU is the limit |
+| Peak W1, 5 nodes, D | 8,500 writes/s | Leader sends to 4 followers instead of 2 | 1,211 (build VM) | −86%. The 3-to-5 drop was −32%, against −23% predicted |
+| p99 at 50%, 3 nodes, D | 12 ms | 1 ms round trip + 2 fsyncs + queueing | 387 ms (build VM) | 32x. p50 was 3.9 ms, close to the model; the tail is commit wait not explained by fsync or loop turns (results/m13/performance.md) |
+| p99 at 50%, 5 nodes, D | 15 ms | Waits for the second-fastest of four | 766 ms (build VM) | 51x. Same tail |
+| p99.9 at 50%, 3 nodes, D | 40 ms | Garbage collection and compaction stalls | 481 ms (build VM) | 12x |
 | Failover p50 | 0.5 s | About 375 ms until the first timer fires, plus election, plus one client backoff | 603 ms | +21%. Detect alone was 451 ms at p50 (timer 300 to 590 ms after the last heartbeat, not counted from the kill) |
 | Failover p99 | 1.3 s | Timer near 590 ms plus a long backoff | 1,067 ms | −18%. The tail is PreVote waiting for the second follower's timer (up to 718 ms), not client backoff (p99 160 ms) |
 | A1, group commit off | Peak falls to about 1,000 writes/s | One fsync per write | 748 vs 729 at A0; 1,550 vs 1,724 on the shipped config | Missed. Batching was not the limit: fsync is 0.2 to 0.4 ms here and the leader was CPU-bound. −10% on the shipped config |
@@ -324,7 +324,7 @@ Rig assumed: 8 vCPU cloud VM with local NVMe. "Off by" gets filled in at M13 and
 | Seeds to detect, B04 | Over 1,000, or scripted only | Needs a specific interleaving | Seed 1,644 at M10; scripted only since A6 | Right |
 | Unknown-outcome rate, mode A | 5% | | Not measured | The single-attempt client mode was not built (EVAL 4) |
 | Unknown-outcome rate, mode B | 0.3% | Only writes that outlast the 10 s deadline | 0% (0 of 2,516,306 operations, M12) | Better than predicted: no fault in the campaign outlasted the deadline |
-| Peak W1 in the chat workspace | 2,500 writes/s | 2 shared vCPUs, smoke test only | 1,774 (729 before the optimisations) | −29% |
+| Peak W1 on the 2-vCPU build VM | 2,500 writes/s | 2 shared vCPUs, smoke test only | 1,774 (729 before the optimisations) | −29% |
 
 ## 9. Cost model inputs
 

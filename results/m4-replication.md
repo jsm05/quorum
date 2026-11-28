@@ -1,6 +1,6 @@
 # M4: Raft log replication under faults
 
-Code commit: `cdeff97`. Go 1.24.7, chat workspace (2 shared vCPUs). Run shape: 60 s of faults, then heal and 15 s quiet. A client proposes a command to whichever node thinks it leads, every 1 to 100 ms, until 7.5 s before the end.
+Code commit: `cdeff97`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs). Run shape: 60 s of faults, then heal and 15 s quiet. A client proposes a command to whichever node thinks it leads, every 1 to 100 ms, until 7.5 s before the end.
 
 Checked after every event: INV-1 (one leader per term), INV-2 (a leader's log only grows), INV-4 (a new leader holds every entry committed in an earlier term), INV-5 (every node applies the same entry at each index), INV-6 (one vote per term, no term/commit/applied regression), INV-8 (a leader counts itself only for durable entries). Every 2,000 events and at the end: INV-3 (log matching). At the end: INV-7 (every node holds every applied entry) and INV-10 (equal commit, applied and state hash on every node), plus a stable leader within 5 s of the final heal. Raft also asserts on itself that a committed entry is never truncated.
 

@@ -1,6 +1,6 @@
 # M7: LSM baseline benchmarks
 
-Code commit: `e09f9da`. Go 1.24.7, chat workspace (2 shared vCPUs). Smoke numbers only; the reference rig comes at M13 (EVAL 5.1). One 100-byte put per batch.
+Code commit: `e09f9da`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs). Smoke numbers only; the reference rig comes at M13 (EVAL 5.1). One 100-byte put per batch.
 
 ```
 $ go test -run=NONE -bench . -benchtime=2s ./internal/lsm/

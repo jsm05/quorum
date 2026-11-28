@@ -2,7 +2,7 @@
 
 One DynamoDB partition, built from scratch in Go: Raft replication, an LSM storage engine, conditional writes, and an idempotent client. The main result is not the database. It is the evidence that it stays linearizable while nodes crash, disks forget and networks partition.
 
-> **Status: v1.2.0.** All 14 planned milestones, plus M15 (the snapshot bug M13 found) and M16 (batching and overload, found by the reference run). Performance numbers are from a 4-vCPU GitHub-hosted runner (`make bench-reference`, or the `bench` workflow). See [docs/PROGRESS.md](docs/PROGRESS.md).
+> **Status: v1.2.0.** All 14 planned milestones, plus M15 (the snapshot bug M13 found) and M16 (batching and overload, found by the reference run). Performance numbers are from a 4-vCPU GitHub-hosted runner (`make bench-reference`, or the `bench` workflow). Milestones and their done criteria: [MILESTONES.md](MILESTONES.md).
 
 ## Results
 
@@ -42,7 +42,7 @@ Reference runs on a GitHub-hosted runner (AMD EPYC 9V74, **4 vCPU**, 16 GB, the 
 | About 100 MB of state | 66 s | 3.2 s |
 | About 1.1 GB of state | never caught up | 39 s (2 vCPU) |
 
-Throughput is fixed: followers used to pay one fsync per message from the leader, and now everything queued shares one (M16). The tail is not: p99 at half load still swings between 0.2 and 1.9 s from one run to the next on this runner, while the same code on the 2-vCPU workspace's faster disk has a p99 of 28 ms at 887 writes/s. The runner's own fsync has outliers of 50 to 130 ms; finding the rest is the next piece of work.
+Throughput is fixed: followers used to pay one fsync per message from the leader, and now everything queued shares one (M16). The tail is not: p99 at half load still swings between 0.2 and 1.9 s from one run to the next on this runner, while the same code on the 2-vCPU build VM's faster disk has a p99 of 28 ms at 887 writes/s. The runner's own fsync has outliers of 50 to 130 ms; finding the rest is the next piece of work.
 
 What M13's profiling and six optimisations did, at the same offered load (365 writes/s, 3 nodes):
 
@@ -80,7 +80,7 @@ No `make`? Each target is one `go` command, listed in [Setup](#setup).
 
 1. Start three nodes. `quorumctl status` shows one leader.
 2. Create an account with a balance of 100. Fire two debits of 80 at the same time. One succeeds, the other gets `ConditionalCheckFailed`. The balance is 20, not -60.
-3. Stream writes and `kill -9` the leader. The script prints the longest gap between successful writes after the kill (about 0.6 s on the workspace).
+3. Stream writes and `kill -9` the leader. The script prints the longest gap between successful writes after the kill (about 0.6 s on the build VM).
 4. Run 50 simulated fault schedules on the full stack: 0 violations.
 5. Turn on planted bug B01 (the leader reads without confirming it is still leader). The checker finds a stale read in the first few seeds.
 
@@ -247,7 +247,7 @@ internal/
   bench/        load generators, histogram, workloads
   vfs/          filesystem interface, including the one that forgets
   bugs/         planted bugs, compiled only with a build tag
-docs/           progress, decisions, failure log, defending it
+docs/           decisions, failure log, known issues
 results/        raw output behind every number in this file
 ```
 
@@ -256,11 +256,13 @@ results/        raw output behind every number in this file
 | File | What is in it |
 |---|---|
 | [DESIGN.md](DESIGN.md) | Who it is for, SLOs, architecture, tradeoffs, cost model, what I would never build in production |
-| [MILESTONES.md](MILESTONES.md) | Build plan, one milestone per session, with done criteria |
+| [MILESTONES.md](MILESTONES.md) | The build plan in sixteen milestones, with done criteria |
 | [TEST_SPEC.md](TEST_SPEC.md) | Invariants, fault catalog, planted bugs, tests per milestone |
 | [EVAL_AND_METRICS.md](EVAL_AND_METRICS.md) | Exactly how each headline number is measured, my predictions, and how wrong they were |
 | [RISKS.md](RISKS.md) | What can go wrong and what I do about it |
-| [docs/DEFEND.md](docs/DEFEND.md) | Every "defend it" question with my answer and where to point in the code |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Every decision that differs from DESIGN.md, with the reason |
+| [docs/FAILURE_LOG.md](docs/FAILURE_LOG.md) | Every real bug the harness found in my code: symptom, cause, fix |
+| [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Smaller known issues that are not in Limitations |
 
 ## Why I built this
 
@@ -273,7 +275,7 @@ I expected the hard part to be Raft, but most of my time went into making sure I
 - One Raft group. No sharding, so one leader's disk and CPU are the ceiling.
 - Fixed membership. Nodes cannot be added or removed at runtime, and a node that loses its disk cannot rejoin under the same ID.
 - A follower that falls behind needs a full snapshot. At 1 GB on 2 vCPUs a heavy write burst made one follower install 9 of them, and once a write waited past the 10 s client deadline (cause not found). A larger log window, or shipping engine files instead of records, would help.
-- The open-loop p99 at 50% load is hundreds of milliseconds on the workspace and not fully explained; one W3 run had a 7 s stall.
+- The open-loop p99 at 50% load is hundreds of milliseconds on the build VM and not fully explained; one W3 run had a 7 s stall.
 - Single-item operations only. No transactions, no queries, no indexes.
 - No authentication, no TLS, no backups.
 - Crash faults only. A disk that corrupts synced data is detected by checksum and the node stops. It is not repaired.

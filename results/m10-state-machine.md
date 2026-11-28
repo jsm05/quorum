@@ -1,6 +1,6 @@
 # M10: the LSM as the Raft state machine
 
-Code commit: `dcfe7a5`. Go 1.24.7, chat workspace.
+Code commit: `dcfe7a5`. Go 1.24.7, 2-vCPU build VM.
 
 ## Done-when
 

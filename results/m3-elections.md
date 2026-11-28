@@ -1,6 +1,6 @@
 # M3: Raft elections under faults
 
-Code commit: `8e19842`. Go 1.24.7, chat workspace (2 shared vCPUs). Run shape: 60 s of faults (profile `election`: crashes F1 to F3, partitions F4 to F7, pauses F11, clock drift F12), then heal and 15 s quiet. No client load: M3 has no replication yet.
+Code commit: `8e19842`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs). Run shape: 60 s of faults (profile `election`: crashes F1 to F3, partitions F4 to F7, pauses F11, clock drift F12), then heal and 15 s quiet. No client load: M3 has no replication yet.
 
 Checked after every event: at most one leader per term (INV-1); no node votes twice in a term, and no term, commit or applied index goes backwards (INV-6); a leader never counts itself beyond its durable log (INV-8). At the end: a stable leader within 5 s of the final heal.
 

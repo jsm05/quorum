@@ -1,11 +1,11 @@
-# M13 performance at the shipped defaults (workspace smoke numbers)
+# M13 performance at the shipped defaults (build-VM smoke numbers)
 
 Raw data: `final.jsonl` (one JSON object per suite, every repetition), `rig.txt`,
 `leader-3D.pprof`, `failover.json`, `lsm.json`, `recovery.json`, `w3-3D.log`.
 Ablations and the fault suites behind each optimisation: `ablations.md`,
 `suites/`.
 
-**These are workspace numbers, not reference-rig numbers** (EVAL 5.1). Rig: Intel
+**These are build-VM numbers, not reference-rig numbers** (EVAL 5.1). Rig: Intel
 Xeon @ 2.10 GHz, 2 shared vCPUs, 7.8 GB RAM, ext4 on a virtual disk, Linux 6.18,
 Go 1.24.7, fsync probe p50 0.22 ms, p99 0.39 ms. All nodes and the load generator
 share the 2 vCPUs, so 5 nodes get less CPU each than 3. Durations are shortened

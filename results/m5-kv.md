@@ -1,6 +1,6 @@
 # M5: linearizable conditional writes on Raft
 
-Code commit: `9bb1fdf`. Go 1.24.7, chat workspace (2 shared vCPUs). Run shape: 60 s of faults (profile `mixed`, all of F1 to F12), then heal and 15 s quiet. 8 clients, 5 keys (one hot), workload from TEST_SPEC section 4. In-memory state machine, reads through the log, no snapshots yet.
+Code commit: `9bb1fdf`. Go 1.24.7, 2-vCPU build VM (2 shared vCPUs). Run shape: 60 s of faults (profile `mixed`, all of F1 to F12), then heal and 15 s quiet. 8 clients, 5 keys (one hot), workload from TEST_SPEC section 4. In-memory state machine, reads through the log, no snapshots yet.
 
 Each run is checked three ways: Porcupine on the client history (per key), a log witness that replays the committed log through the checker's model (outputs must match, acknowledged writes must be in the log in real-time order), and INV-9 (a write's session and seq take effect at most once). All the Raft invariants from M3 and M4 stay on.
 

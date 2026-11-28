@@ -4,7 +4,7 @@ The 4-vCPU reference run (`../m13-reference/`) showed three things: twice the
 CPUs gave the same peak, the p99 tail was hundreds of milliseconds to seconds
 on an idle machine, and on a laptop with a slow disk (fsync p50 1.8 ms) the
 cluster collapsed to 0 writes/s at 512 sessions. All numbers here are from the
-2-vCPU workspace (smoke numbers); the reference rerun is the `bench` workflow.
+2-vCPU build VM (smoke numbers); the reference rerun is the `bench` workflow.
 Raw: `suites.jsonl`.
 
 ## What was wrong
@@ -42,7 +42,7 @@ did 51 fsyncs to catch up; now batched), `TestStaleRequestsAreNotProposed`,
 and `TestBatchedReceivesPersistOnceBeforeReplying` (node level: nothing is sent
 until the one persist covering a batch is durable).
 
-## Results (W1, 3 nodes, config D, workspace)
+## Results (W1, 3 nodes, config D, build VM)
 
 Fast disk (fsync p50 about 0.2 ms), 128 sessions closed loop, then 887
 writes/s open loop:
@@ -83,7 +83,7 @@ median of 2:
 
 Same campaign as M12, M14 and M15 on the M16 code (`43d5db3`): 100 runs, 70
 with 3 nodes and 30 with 5, 45 s each. **100 of 100 Ok**, 4,340,836 operations
-checked, all definite, 884 faults. On the same seeds and the same workspace,
+checked, all definite, 884 faults. On the same seeds and the same build VM,
 M15 checked 3,490,937 operations, so 24% more work got done under the same
 faults. Raw: `chaos.jsonl`.
 
@@ -110,7 +110,7 @@ nodes): 1,860, 204 and 1,122 ms in the three runs; at 25% (1,111/s, close to
 v1.1.0's 50% of 905/s): 457, 905 and 473 ms, against 578 ms before. 5 nodes at
 50% (1,590/s): 1,696, 367 and 9,110 ms. The spread between identical runs is
 larger than the difference between versions, and the runner's own fsync has a
-p99 of 62 ms; on the workspace the same code has a p99 of 28 ms at 887/s. The
+p99 of 62 ms; on the build VM the same code has a p99 of 28 ms at 887/s. The
 tail on this runner is the open problem now.
 
 Failover: p50 596 ms, p99 1,222 ms. Snapshot catch-up for 109 MB: 3.2 s.
