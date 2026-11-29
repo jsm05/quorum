@@ -2,7 +2,7 @@
 
 One DynamoDB partition, built from scratch in Go: Raft replication, an LSM storage engine, conditional writes, and an idempotent client. The main result is not the database. It is the evidence that it stays linearizable while nodes crash, disks forget and networks partition.
 
-> **Status: v1.3.0.** All 14 planned milestones, plus M15 (the snapshot bug M13 found) and M16 (batching, overload and compaction pacing, found by the reference run). The headline performance table is from a 4-vCPU GitHub-hosted runner on v1.2.0 (`make bench-reference`, or the `bench` workflow); the v1.3.0 compaction change is measured on the 2-vCPU build VM. Milestones and their done criteria: [MILESTONES.md](MILESTONES.md).
+> **Status: v1.3.0.** All 14 planned milestones, plus M15 (the snapshot bug M13 found) and M16 (batching, overload and compaction pacing, found by the reference runs). Performance numbers are from a 4-vCPU GitHub-hosted runner (`make bench-reference`, or the `bench` workflow). Milestones and their done criteria: [MILESTONES.md](MILESTONES.md).
 
 ## Results
 
@@ -21,28 +21,28 @@ Every optimisation in M13, the M15 fix and both M16 changes had to pass the full
 
 ### Performance
 
-Reference runs on a GitHub-hosted runner (AMD EPYC 9V74, **4 vCPU**, 16 GB, the runner's cloud disk: fsync p50 0.26 to 0.28 ms, with outliers of 50 to 130 ms), full EVAL durations (20 s warm-up, 60 s closed-loop and 120 s open-loop runs, 3 repetitions). All nodes and the load generator share the machine. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. Before is v1.1.0, after is M16 ([before](results/m13-reference/README.md), [after](results/m16-reference/README.md), [what changed](results/m16/README.md)).
+Reference runs on a GitHub-hosted runner (**4 vCPU**, 16 GB, the runner's cloud disk), full EVAL durations (20 s warm-up, 60 s closed-loop and 120 s open-loop runs, 3 repetitions, medians shown). All nodes and the load generator share the machine. Workload: conditional debit on 100,000 items of 1 KB, 0.5 ms injected each way between nodes. v1.1.0 and M16 ran on an AMD EPYC 9V74 with fsync outliers of 50 to 130 ms; the v1.3.0 run landed on an Intel Xeon 6973P-C with a calmer disk (fsync p99.9 3.7 ms), so read the last column as the fix plus a better machine ([v1.1.0](results/m13-reference/README.md), [M16](results/m16-reference/README.md), [v1.3.0](results/m16-pacing-reference/README.md), [what changed](results/m16/README.md)).
 
-| | v1.1.0 | M16 |
-|---|---|---|
-| Peak conditional writes/s, 3 nodes | 1,809 | **4,445** |
-| Peak conditional writes/s, 5 nodes | 1,388 | **3,179** |
-| Peak ops/s, 50% linearizable reads (W2, 3 nodes) | 3,056 | **6,625** |
-| p50 / p99 write latency at about 1,000 writes/s, 3 nodes | 3.9 ms / 578 ms | 8.0 ms / 473 ms |
-| p50 / p99 write latency at 50% of peak, 3 nodes | 3.9 ms / 578 ms (905/s) | 6.9 ms / 1,122 ms (2,222/s) |
-| p50 / p99 write latency at 50% of peak, 5 nodes | 39.7 ms / 4,489 ms (694/s) | 12.9 ms / 1,696 ms (1,590/s) |
-| p50 / p99 linearizable read latency at 50% of peak (W2, 3 nodes) | 17.3 ms / 2,310 ms | 5.0 ms / 514 ms |
+| | v1.1.0 | M16 | v1.3.0 |
+|---|---|---|---|
+| Peak conditional writes/s, 3 nodes | 1,809 | 4,445 | **5,756** |
+| Peak conditional writes/s, 5 nodes | 1,388 | 3,179 | **3,848** |
+| Peak ops/s, 50% linearizable reads (W2, 3 nodes) | 3,056 | 6,625 | **10,511** |
+| p50 / p99 write latency at about 1,000 writes/s, 3 nodes | 3.9 / 578 ms | 8.0 / 473 ms | **3.2 / 15 ms** (1,439/s) |
+| p50 / p99 write latency at 50% of peak, 3 nodes | 3.9 / 578 ms (905/s) | 6.9 / 1,122 ms (2,222/s) | **3.8 / 23 ms** (2,878/s) |
+| p50 / p99 write latency at 50% of peak, 5 nodes | 39.7 / 4,489 ms (694/s) | 12.9 / 1,696 ms (1,590/s) | **3.9 / 25 ms** (1,924/s) |
+| p50 / p99 latency at 50% of peak, reads and writes (W2, 3 nodes) | 17 to 19 / 2,277 to 2,310 ms | 5.0 / 502 to 514 ms | **3.5 / 19 ms** |
 
 | Failover after `kill -9` of the leader (200 trials, 3 nodes) | p50 | p99 |
 |---|---|---|
-| Time to the next successful write | 596 ms | 1,222 ms |
+| Time to the next successful write (v1.3.0 run) | 570 ms | 1,099 ms |
 
 | Snapshot to a follower that missed 30,000 writes | v1.0.0 | now |
 |---|---|---|
-| About 100 MB of state | 66 s | 3.2 s |
+| About 100 MB of state | 66 s | 3.0 s |
 | About 1.1 GB of state | never caught up | 39 s (2 vCPU) |
 
-Throughput is fixed: followers used to pay one fsync per message from the leader, and now everything queued shares one (M16). The tail on the runner (p99 at half load swinging between 0.2 and 1.9 s from run to run) was mostly compaction: once a loop turn could apply 256 entries, one fixed compaction step per turn fell behind, L0 filled, and a write ran whole compactions inside the event loop. v1.3.0 paces compaction by bytes written. On the build VM at peak (512 sessions) that took p99 from 651 to 791 ms down to 218 to 243 ms, and loop turns over 100 ms from 72 to 14, with peak throughput unchanged within noise ([pacing](results/m16/README.md#the-tail-compaction-pacing-after-v120)). It has not been rerun on the runner yet; the runner's own fsync outliers of 50 to 130 ms remain.
+Throughput: followers used to pay one fsync per message from the leader, and now everything queued shares one (M16). The tail: after M16, p99 at half load swung between 0.2 and 1.9 s from run to run. Most of it was compaction. Once a loop turn could apply 256 entries, one fixed compaction step per turn fell behind, L0 filled, and a write ran whole compactions inside the event loop. v1.3.0 paces compaction by bytes written. On one machine (the build VM, at peak) that took p99 from 651 to 791 ms to 218 to 243 ms with throughput unchanged ([pacing](results/m16/README.md#the-tail-compaction-pacing-after-v120)); on the runner the three repetitions now agree (p99 21, 23 and 26 ms at 3 nodes), though the disk there was also calmer than before.
 
 What M13's profiling and six optimisations did, at the same offered load (365 writes/s, 3 nodes):
 
@@ -58,7 +58,7 @@ The biggest wins came from profiling, not from the optimisations I planned: 37% 
 - "0 violations found in N runs" is evidence, not a proof. Random testing finds bugs. It cannot show there are none.
 - The simulation covers everything except sockets, timers and goroutines. The real-process runs cover those, with far fewer runs.
 - `kill -9` does not lose data the kernel already accepted, so missing-fsync bugs are only tested in simulation, on a filesystem that forgets everything not synced.
-- All nodes ran on one machine (4 vCPU for the headline, 2 vCPU for the M13 ablations). Network delay was injected, not real. The runner tail above is from v1.2.0; the compaction fix has only been measured on the build VM.
+- All nodes ran on one machine (4 vCPU for the headline, 2 vCPU for the M13 ablations). Network delay was injected, not real. The v1.3.0 runner got a different CPU and a calmer disk than the earlier runs, so its column is not a same-machine comparison.
 
 Full list: [TEST_SPEC.md section 7](TEST_SPEC.md#7-what-these-tests-do-not-show).
 
@@ -277,7 +277,7 @@ I expected the hard part to be Raft, but most of my time went into making sure I
 - One Raft group. No sharding, so one leader's disk and CPU are the ceiling.
 - Fixed membership. Nodes cannot be added or removed at runtime, and a node that loses its disk cannot rejoin under the same ID.
 - A follower that falls behind needs a full snapshot. At 1 GB on 2 vCPUs a heavy write burst made one follower install 9 of them, and once a write waited past the 10 s client deadline (cause not found). A larger log window, or shipping engine files instead of records, would help.
-- The p99 tail on the 4-vCPU runner after the compaction fix is not measured yet; the runner's fsync alone has outliers of 50 to 130 ms.
+- The v1.3.0 runner numbers come from a different CPU and a calmer disk than the earlier runs; the same-machine evidence for the compaction fix is from the 2-vCPU build VM.
 - Single-item operations only. No transactions, no queries, no indexes.
 - No authentication, no TLS, no backups.
 - Crash faults only. A disk that corrupts synced data is detected by checksum and the node stops. It is not repaired.

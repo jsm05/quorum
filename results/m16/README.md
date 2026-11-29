@@ -181,3 +181,14 @@ One run of that campaign (seed 78) first failed with no leader and 0
 operations: the harness had given node 5 a port node 2 was already listening
 on, so node 5 exited at startup. That is a harness bug (fixed, with
 `TestFreePortNeverRepeats`), and the file has seed 78 rerun with the fix.
+
+## Reference rerun after pacing (4-vCPU runner)
+
+Run 46235027427 on `71f877b`; full table in `../m16-pacing-reference/`. The
+open-loop tail is gone and the repetitions agree: W1 at 50% of peak, p99
+21, 23 and 26 ms at 3 nodes (2,878/s) and 25, 25 and 27 ms at 5 nodes
+(1,924/s), against 0.2 to 9.1 s after M16. Peak W1 rose to 5,756 writes/s
+at 3 nodes. This runner had a different CPU (Intel Xeon 6973P-C instead of
+AMD EPYC 9V74) and a calmer disk (fsync p99.9 3.7 ms instead of 53 ms), so
+part of the change is the machine; peak throughput did not move with the
+fix on the build VM.
