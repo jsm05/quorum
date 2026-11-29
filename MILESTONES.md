@@ -379,6 +379,7 @@ Sizes include tests and are estimates.
 - Before and after on one binary with ablation switches, on a fast and a slow disk.
 - Real-process campaign green on the shipping code.
 - Reference rerun on the 4-vCPU runner (the `bench` workflow): peak 1,809 to 4,445 writes/s.
+- After v1.2.0: compaction keeps pace with batched writes (test first; build-VM p99 at peak 651-791 ms to 218-243 ms), and the Raft snapshot bug the next campaign found is fixed, with 10,000 seeds, 15 of 15 and 100 of 100 real-process runs on the fix.
 
 ---
 

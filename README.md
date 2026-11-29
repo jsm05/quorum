@@ -2,11 +2,11 @@
 
 One DynamoDB partition, built from scratch in Go: Raft replication, an LSM storage engine, conditional writes, and an idempotent client. The main result is not the database. It is the evidence that it stays linearizable while nodes crash, disks forget and networks partition.
 
-> **Status: v1.2.0.** All 14 planned milestones, plus M15 (the snapshot bug M13 found) and M16 (batching and overload, found by the reference run). Performance numbers are from a 4-vCPU GitHub-hosted runner (`make bench-reference`, or the `bench` workflow). Milestones and their done criteria: [MILESTONES.md](MILESTONES.md).
+> **Status: v1.3.0.** All 14 planned milestones, plus M15 (the snapshot bug M13 found) and M16 (batching, overload and compaction pacing, found by the reference run). The headline performance table is from a 4-vCPU GitHub-hosted runner on v1.2.0 (`make bench-reference`, or the `bench` workflow); the v1.3.0 compaction change is measured on the 2-vCPU build VM. Milestones and their done criteria: [MILESTONES.md](MILESTONES.md).
 
 ## Results
 
-Measured on the code tagged `v1.2.0` unless a row says otherwise. Raw output for every number is in [`results/`](results/).
+Correctness is measured on the code tagged `v1.3.0`, performance as each table says. Raw output for every number is in [`results/`](results/).
 
 ### Correctness under faults
 
@@ -42,7 +42,7 @@ Reference runs on a GitHub-hosted runner (AMD EPYC 9V74, **4 vCPU**, 16 GB, the 
 | About 100 MB of state | 66 s | 3.2 s |
 | About 1.1 GB of state | never caught up | 39 s (2 vCPU) |
 
-Throughput is fixed: followers used to pay one fsync per message from the leader, and now everything queued shares one (M16). The tail is not: p99 at half load still swings between 0.2 and 1.9 s from one run to the next on this runner, while the same code on the 2-vCPU build VM's faster disk has a p99 of 28 ms at 887 writes/s. The runner's own fsync has outliers of 50 to 130 ms; finding the rest is the next piece of work.
+Throughput is fixed: followers used to pay one fsync per message from the leader, and now everything queued shares one (M16). The tail on the runner (p99 at half load swinging between 0.2 and 1.9 s from run to run) was mostly compaction: once a loop turn could apply 256 entries, one fixed compaction step per turn fell behind, L0 filled, and a write ran whole compactions inside the event loop. v1.3.0 paces compaction by bytes written. On the build VM at peak (512 sessions) that took p99 from 651 to 791 ms down to 218 to 243 ms, and loop turns over 100 ms from 72 to 14, with peak throughput unchanged within noise ([pacing](results/m16/README.md#the-tail-compaction-pacing-after-v120)). It has not been rerun on the runner yet; the runner's own fsync outliers of 50 to 130 ms remain.
 
 What M13's profiling and six optimisations did, at the same offered load (365 writes/s, 3 nodes):
 
@@ -58,7 +58,7 @@ The biggest wins came from profiling, not from the optimisations I planned: 37% 
 - "0 violations found in N runs" is evidence, not a proof. Random testing finds bugs. It cannot show there are none.
 - The simulation covers everything except sockets, timers and goroutines. The real-process runs cover those, with far fewer runs.
 - `kill -9` does not lose data the kernel already accepted, so missing-fsync bugs are only tested in simulation, on a filesystem that forgets everything not synced.
-- All nodes ran on one machine (4 vCPU for the headline, 2 vCPU for the M13 ablations). Network delay was injected, not real. The p99 tail is a known open problem, not a measurement artefact.
+- All nodes ran on one machine (4 vCPU for the headline, 2 vCPU for the M13 ablations). Network delay was injected, not real. The runner tail above is from v1.2.0; the compaction fix has only been measured on the build VM.
 
 Full list: [TEST_SPEC.md section 7](TEST_SPEC.md#7-what-these-tests-do-not-show).
 
@@ -277,11 +277,11 @@ I expected the hard part to be Raft, but most of my time went into making sure I
 - One Raft group. No sharding, so one leader's disk and CPU are the ceiling.
 - Fixed membership. Nodes cannot be added or removed at runtime, and a node that loses its disk cannot rejoin under the same ID.
 - A follower that falls behind needs a full snapshot. At 1 GB on 2 vCPUs a heavy write burst made one follower install 9 of them, and once a write waited past the 10 s client deadline (cause not found). A larger log window, or shipping engine files instead of records, would help.
-- The open-loop p99 at 50% load is hundreds of milliseconds on the build VM and not fully explained; one W3 run had a 7 s stall.
+- The p99 tail on the 4-vCPU runner after the compaction fix is not measured yet; the runner's fsync alone has outliers of 50 to 130 ms.
 - Single-item operations only. No transactions, no queries, no indexes.
 - No authentication, no TLS, no backups.
 - Crash faults only. A disk that corrupts synced data is detected by checksum and the node stops. It is not repaired.
-- Tested on one machine. No real multi-zone network, and the performance numbers are from 2 shared vCPUs.
+- Tested on one machine. No real multi-zone network, and the performance numbers are from one 4-vCPU runner and a 2-vCPU VM.
 
 ## References
 
