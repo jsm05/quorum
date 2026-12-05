@@ -23,7 +23,7 @@ What it is not: sharded, multi-region, transactional across items, or secure. Se
 
 ## 2. Background and origin
 
-At my fintech internship I fixed a race in an event-driven flow that marked a multi-step upload as complete. The handler wrote "this was the last document" and "upload is complete" in two steps, so concurrent or retried events could interleave and leave the record in a state no single request intended. The fix was to collapse both changes into one conditional `UpdateItem`, with a race-safe fallback. A transaction was not an option because both changes touched the same item, and DynamoDB transactions cannot operate on the same item twice.
+At a previous internship I fixed a race in an event-driven flow that marked a multi-step upload as complete. The handler wrote "this was the last document" and "upload is complete" in two steps, so concurrent or retried events could interleave and leave the record in a state no single request intended. The fix was to collapse both changes into one conditional `UpdateItem`, with a race-safe fallback. A transaction was not an option because both changes touched the same item, and DynamoDB transactions cannot operate on the same item twice.
 
 > TODO (Jashan): rewrite this paragraph in my own words and check how much detail I am allowed to share publicly.
 
@@ -523,7 +523,7 @@ cost_per_month(W)  = fixed_per_month + W x transfer_per_write
 | Volume | 100 GB gp3 at $0.08/GB-month | same |
 | Cross-AZ transfer | $0.02/GB (charged on both sides) | same |
 | Bytes sent to peers per write | 4,472, the worst of five runs (491 to 4,472; both followers together, W1) | `results/m13/final.jsonl`, `results/m15/README.md` |
-| Sustainable rate | 887 writes/s (3 nodes), 605 (5 nodes): 50% of peak | `results/m13/performance.md` |
+| Sustainable rate | 50% of peak on 2 vCPUs: 887 writes/s (3 nodes) and 605 (5 nodes) at M13; about 2,200 (3 nodes) at v1.3.0 | `results/m13/performance.md`, `results/m16/README.md` |
 
 Fixed: `3 x (0.0725 x 730 + 0.08 x 100) = $182.78/month` (5 nodes: $304.63). Transfer: `4,472 B x $0.02/GB = $0.089 per million writes` (5 nodes: about $0.179). A W1 write replicates only the update, so the best run sent 491 bytes; the spread between runs is most likely resends of in-flight entries when acknowledgements are slow (M15 notes). The worst value is used.
 
@@ -552,7 +552,7 @@ Fixed: `3 x (0.0725 x 730 + 0.08 x 100) = $182.78/month` (5 nodes: $304.63). Tra
 | On demand | 6,503 M writes/month, about **2,480 writes/s** | about 3,080 writes/s |
 | Provisioned at 70% | 20,670 M writes/month, about **7,870 writes/s** | about 17,350 writes/s |
 
-Both are above what one group sustained here (887 writes/s at 3 nodes, 605 at 5). Even if a real rig sustains several times the build VM number, the provisioned break-even is past the single-group design's reach. **Quorum never breaks even against provisioned DynamoDB inside the capacity of the design**, and a quarter of an engineer is a generous underestimate for running a database. The planning conclusion stands; the measured inputs made the infrastructure even cheaper and the capacity much lower.
+Both are above what one group sustains on 2 vCPUs (887 writes/s at 3 nodes at M13, about 2,200 at v1.3.0). Even if a real rig sustains several times the build VM number, the provisioned break-even is past the single-group design's reach. **Quorum never breaks even against provisioned DynamoDB inside the capacity of the design**, and a quarter of an engineer is a generous underestimate for running a database. The planning conclusion stands; the measured inputs made the infrastructure even cheaper and the capacity much lower.
 
 **What strong consistency itself costs** (independent of who runs it):
 
